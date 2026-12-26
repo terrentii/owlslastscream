@@ -1,5 +1,7 @@
 import arcade
+from src.pixel import WORLD_SCALE
 from src.settings import settings
+from src.windows.world_view import WorldView
 from src.animations.RunningAlien import RunningAlien
 import random
 import math
@@ -7,7 +9,7 @@ import json
 import os
 import time
 
-class GameView(arcade.View):
+class GameView(WorldView):
     def __init__(self, window, player_position=None):
         super().__init__()
         self.window = window
@@ -25,36 +27,10 @@ class GameView(arcade.View):
 
         self.paused = False
 
-        self.overlay = arcade.shape_list.ShapeElementList()
-        self.overlay_rectangle = arcade.shape_list.create_rectangle_filled(
-            center_x=0, center_y=0,
-            width=settings.width * 30, height=settings.height * 30,
-            color=(0, 0, 0, 150)
-        )
-        self.overlay.append(self.overlay_rectangle)
-        self.pause_text = arcade.Text(
-            "ПАУЗА",
-            x=0, y=0,
-            color=arcade.color.WHITE,
-            font_size=50,
-            anchor_x="center", anchor_y="center"
-        )
-
-        self.snowflake_list = arcade.SpriteList()
-        self.snowflake_spawn_chance = 0.2
-        self.snowflake_speed_min = 1.5
-        self.snowflake_speed_max = 4.0
-        self.snowflake_drift_min = -5.0
-        self.snowflake_drift_max = 0.7
-        self.snowflake_wobble_speed = 0.03
-        self.snowflake_wobble_amount = 2.0
-
-        self.snowflake_texture = arcade.make_soft_square_texture(8, arcade.color.WHITE_SMOKE, 255)
-
-        bg_texture = arcade.load_texture('resources/background/forest_map.png')
+        bg_texture = arcade.load_texture('resources/pixel/forest_map.png')
         self.bg = arcade.Sprite()
         self.bg.texture = bg_texture
-        self.bg.scale = 10.0
+        self.bg.scale = WORLD_SCALE
         self.bg.center_x = settings.width // 2
         self.bg.center_y = settings.height // 2
         self.bg_list = arcade.SpriteList()
@@ -77,15 +53,15 @@ class GameView(arcade.View):
 
         # Настройка пришельца
         self.alien_list = arcade.SpriteList()
-        self.alien = RunningAlien(scale=3.0)
+        self.alien = RunningAlien(scale=WORLD_SCALE)
         self.alien.center_x = self.player_position['x']
         self.alien.center_y = self.player_position['y']
         self.alien_list.append(self.alien)
         
         # Стрелка
         self.arrow_list = arcade.SpriteList()
-        self.arrow = arcade.Sprite('resources/UI/arrow/arrow_mini.png')
-        self.arrow.scale = 5.0
+        self.arrow = arcade.Sprite('resources/pixel/arrow.png')
+        self.arrow.scale = WORLD_SCALE
         self.arrow.center_x = self.alien.center_x
         self.arrow.center_y = self.alien.center_y + 400
         self.arrow.alpha = 0
@@ -199,8 +175,8 @@ class GameView(arcade.View):
             self.wall_list.append(wall)
 
         # Настройки spaceship
-        spaceship_texture = arcade.load_texture('resources/buildings/spaceship/spaceship.png')
-        self.spaceship = arcade.Sprite(scale=10.0)
+        spaceship_texture = arcade.load_texture('resources/pixel/spaceship.png')
+        self.spaceship = arcade.Sprite(scale=WORLD_SCALE)
         self.buildings_list = arcade.SpriteList()
         self.spaceship.texture = spaceship_texture
         self.spaceship.center_x = 0
@@ -208,7 +184,7 @@ class GameView(arcade.View):
         self.buildings_list.append(self.spaceship)
 
         # Настройка Ness
-        self.ness = arcade.Sprite('resources/persons/alien_ness/ness_in_spacesuit_darked.png')
+        self.ness = arcade.Sprite('resources/persons/alien_ness/ness_in_spacesuit_darked.png', scale=WORLD_SCALE)
         ness_center_x = settings.width // 2 + 100
         ness_center_y = settings.height // 4
 
@@ -217,12 +193,10 @@ class GameView(arcade.View):
         self.alien_list.append(self.ness)
 
         # Настройка пришельца sor
-        self.sor = arcade.Sprite('resources/persons/alien_sor/alien_sor_not_animated.png')
+        self.sor = arcade.Sprite('resources/persons/alien_sor/alien_sor_not_animated.png', scale=WORLD_SCALE)
         self.sor.center_x = settings.width // 2 - 150
         self.sor.center_y = settings.height // 4 + 500
         self.alien_list.append(self.sor)
-        self.sor.width = 200
-        self.sor.height = 200
 
         # Настройка факелов
         self.torch_list = arcade.SpriteList()
@@ -246,7 +220,7 @@ class GameView(arcade.View):
             road_angles = [0, 120, 240]
 
             if not in_road_area:
-                torch = arcade.Sprite(scale=3.0)
+                torch = arcade.Sprite(scale=WORLD_SCALE)
                 torch.texture = torch_texture
                 torch.center_x = center_x + outer_radius * math.cos(angle)
                 torch.center_y = center_y + outer_radius * math.sin(angle)
@@ -268,53 +242,17 @@ class GameView(arcade.View):
             # факелы вдоль дороги с большим интервалом
             for distance in range(safe_zone_radius + 200, road_length, 800):
                 for side_offset in [road_width // 2 - 400, road_width // 2 - 400]:
-                    torch = arcade.Sprite(scale=3.0)
+                    torch = arcade.Sprite(scale=WORLD_SCALE)
                     torch.texture = torch_texture
                     torch.center_x = center_x + dx * distance + perp_dx * side_offset
                     torch.center_y = center_y + dy * distance + perp_dy * side_offset
                     self.torch_list.append(torch)
 
         # коллизия для spaceship
-        self.spaceship.width = spaceship_texture.width * 10.0
-        self.spaceship.height = spaceship_texture.height * 10.0
+        self.spaceship.width = spaceship_texture.width * WORLD_SCALE
+        self.spaceship.height = spaceship_texture.height * WORLD_SCALE
 
-        # коллизия для Ness
-        self.ness.width = 120
-        self.ness.height = 120
-
-        # Настройка диалогового окна
-        screen_width = settings.width
-        screen_height = settings.height
-
-        # Диалоговое окно
-        self.dialogue_box = arcade.SpriteSolidColor(
-            screen_width,
-            120,
-            color=(10, 9, 9, 180)
-        )
-        self.dialogue_box.center_x = screen_width // 2
-        self.dialogue_box.bottom = 0
-        self.dialogue_sprite_list = arcade.SpriteList()
-        self.dialogue_sprite_list.append(self.dialogue_box)
-
-        # Текст диалога
-        self.dialogue_text_sprite = arcade.Text(
-            "",
-            self.dialogue_box.center_x + 80,
-            self.dialogue_box.center_y,
-            arcade.color.ASH_GREY,
-            font_size=18,
-            anchor_x="center",
-            anchor_y="center",
-            multiline=True,
-            width=screen_width - 200
-        )
-
-        self.dialogue_speaker = arcade.Sprite('resources/persons/alien_ness/ness_in_spacesuit.png')
-        self.dialogue_speaker.scale = 3
-        self.dialogue_speaker.left = 20
-        self.dialogue_speaker.bottom = 20
-        self.dialogue_sprite_list.append(self.dialogue_speaker)
+        self.speaker_texture = arcade.load_texture('resources/persons/alien_ness/ness_in_spacesuit.png')
 
         # Управление
         self.left_pressed = False
@@ -322,49 +260,20 @@ class GameView(arcade.View):
         self.up_pressed = False
         self.down_pressed = False
 
-    def on_draw(self):
-        self.clear()
-
-        # Отрисовка игрового мира
-        self.camera.use()
+    def draw_world(self):
         self.bg_list.draw(pixelated=True)
         self.wall_list.draw()
-
         self.filter_list.draw()
         self.torch_list.draw(pixelated=True)
         self.buildings_list.draw(pixelated=True)
         self.alien_list.draw(pixelated=True)
-        
-        # Отрисовка стрелки над головой пришельца
         self.arrow_list.draw(pixelated=True)
-        
-        # Отрисовка снежинок
-        self.snowflake_list.draw()
-
-        # Отрисовка диалогового окна
-        if hasattr(self, 'dialogue_active') and self.dialogue_active:
-            self.dialogue_sprite_list.draw(pixelated=True)
-            self.dialogue_text_sprite.draw()
-
-        # # Отрисовка текста с координатами (Dev Func)
-        # if hasattr(self, 'coordinates_text'):
-        #     self.coordinates_text.draw()
-            
-        # Отрисовка экрана паузы
-        if self.paused:
-            self.overlay_rectangle.center_x = self.camera.position.x
-            self.overlay_rectangle.center_y = self.camera.position.y
-            self.overlay.draw()
-            self.pause_text.x = self.camera.position.x
-            self.pause_text.y = self.camera.position.y + 100
-            self.pause_text.draw()
 
     def on_update(self, delta_time):
         if self.paused:
             return
             
         # Обновление снежинок
-        self.update_snowflakes()
         
         # Автоматическое сохранение
         self.auto_save(delta_time)
@@ -400,11 +309,9 @@ class GameView(arcade.View):
         if distance_to_ness < 150 and not self.dialogue_active:
             self.dialogue_active = True
             self.dialogue_text = "Вроде приземлились... Мы немножко обустроили тут территорию, осталось подобрать маскировку."
-            self.dialogue_text_sprite.value = self.dialogue_text
         elif distance_to_ness >= 150 and self.dialogue_active:
             self.dialogue_active = False
             self.dialogue_text = ""
-            self.dialogue_text_sprite.value = self.dialogue_text
             self.show_arrow = True
             self.arrow.alpha = 255
 
@@ -425,36 +332,9 @@ class GameView(arcade.View):
         if arcade.check_for_collision(self.alien, self.sor):
             self.alien.center_x -= self.alien.change_x
             self.alien.center_y -= self.alien.change_y
-        camera_x = self.alien.center_x
-        camera_y = self.alien.center_y + settings.height * 0.2
-        self.camera.position = camera_x, camera_y
+        self.follow()
+        self.window.snow.update(delta_time, self.camera.position, 1 / WORLD_SCALE)
 
-        if not hasattr(self, 'coordinates_text'):
-            self.coordinates_text = arcade.Text(
-                "",
-                x=0,
-                y=0,
-                color=arcade.color.WHITE,
-                font_size=24,
-                anchor_x="right",
-                anchor_y="top"
-            )
-
-        if hasattr(self, 'dialogue_box'):
-            if hasattr(self, 'coordinates_text'):
-                self.coordinates_text.text = f"X: {int(self.alien.center_x)}, Y: {int(self.alien.center_y)}"
-                self.coordinates_text.x = camera_x + settings.width // 2 - 20
-                self.coordinates_text.y = camera_y + settings.height // 2 - 20
-
-        if hasattr(self, 'dialogue_box'):
-            self.dialogue_box.center_x = camera_x
-            self.dialogue_box.bottom = camera_y - (settings.height // 2)
-
-            self.dialogue_text_sprite.position = (self.dialogue_box.center_x + 80, self.dialogue_box.center_y)
-
-            self.dialogue_speaker.left = self.dialogue_box.left + 20
-            self.dialogue_speaker.bottom = self.dialogue_box.bottom + 20
-            
         # обновляем позицию стрелки над головой пришельца
         if self.show_arrow:
             self.arrow.center_x = self.alien.center_x
@@ -472,14 +352,12 @@ class GameView(arcade.View):
 
     def on_key_press(self, key, modifiers):
         """Обработка нажатия клавиш"""
-        if key == arcade.key.ESCAPE:
+        if key == arcade.key.Q and self.paused:
+            self.save_game()
+            self.window.switch_view("menu")
+        elif key == arcade.key.ESCAPE:
             self.paused = not self.paused
 
-            if self.paused:
-                self.overlay_rectangle.center_x = self.camera.position.x
-                self.overlay_rectangle.center_y = self.camera.position.y
-                self.pause_text.x = self.camera.position.x
-                self.pause_text.y = self.camera.position.y + 100
 
         elif key == arcade.key.P:
             self.delete_save()
@@ -554,33 +432,3 @@ class GameView(arcade.View):
 
             self.alien.center_x = settings.width // 2
             self.alien.center_y = settings.height // 2
-
-    def update_snowflakes(self):
-        if random.random() < self.snowflake_spawn_chance:
-            snowflake = arcade.Sprite()
-            snowflake.texture = self.snowflake_texture
-
-            size = random.uniform(0.5, 1.5)
-            snowflake.scale = size
-
-            snowflake.center_x = random.uniform(
-                self.camera.position.x - self.window.width // 2 - 500,
-                self.camera.position.x + self.window.width // 2 + 500
-            )
-            snowflake.center_y = self.camera.position.y + self.window.height // 2 + 500
-
-            snowflake.speed = random.uniform(self.snowflake_speed_min, self.snowflake_speed_max)
-            snowflake.drift = random.uniform(self.snowflake_drift_min, self.snowflake_drift_max)
-
-            snowflake.base_x = snowflake.center_x
-            snowflake.wobble_offset = 0.0
-
-            self.snowflake_list.append(snowflake)
-
-        for snowflake in self.snowflake_list:
-            snowflake.center_y -= snowflake.speed
-            snowflake.center_x += snowflake.drift
-            snowflake.wobble_offset += self.snowflake_wobble_speed
-            snowflake.center_x = snowflake.base_x + math.sin(snowflake.wobble_offset) * 0.8
-            if snowflake.center_y < self.camera.position.y - self.window.height // 2 - 500:
-                snowflake.remove_from_sprite_lists()

@@ -1,11 +1,17 @@
+import os
+
 import arcade
-from src.windows.base_window import BaseWindow
+
+from src.window import GameWindow
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def main():
     """Запуск игры"""
-    window = BaseWindow()
-    window.switch_view("start")  # Начинаем со стартового экрана
+    os.chdir(ROOT)  # все пути к ресурсам заданы от корня проекта
+    window = GameWindow()
+    window.switch_view("intro")
     arcade.run()
 
 
