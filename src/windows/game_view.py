@@ -1,4 +1,7 @@
 import arcade
+from src.forest import Forest
+from src.lamps import make_lamps, positions
+from src.light import Light
 from src.pixel import WORLD_SCALE
 from src.settings import settings
 from src.windows.world_view import WorldView
@@ -27,24 +30,14 @@ class GameView(WorldView):
 
         self.paused = False
 
-        bg_texture = arcade.load_texture('resources/pixel/forest_map.png')
-        self.bg = arcade.Sprite()
-        self.bg.texture = bg_texture
-        self.bg.scale = WORLD_SCALE
-        self.bg.center_x = settings.width // 2
-        self.bg.center_y = settings.height // 2
+        tile = arcade.load_texture('resources/pixel/snow.png')
         self.bg_list = arcade.SpriteList()
-        self.bg_list.append(self.bg)
-
-        # Фильтры
-        night_texture = arcade.load_texture('resources/background/night.png')
-        self.night = arcade.Sprite()
-        self.filter_list = arcade.SpriteList()
-        self.night.texture = night_texture
-        self.night.scale = 20.0
-        self.night.center_x = 0
-        self.night.center_y = 0
-        self.filter_list.append(self.night)
+        step = tile.width * WORLD_SCALE
+        for i in range(-5, 5):
+            for j in range(-5, 5):
+                snow = arcade.Sprite(tile, scale=WORLD_SCALE)
+                snow.center_x, snow.center_y = 639 + (i + 0.5) * step, 360 + (j + 0.5) * step
+                self.bg_list.append(snow)
 
         # Настройка камеры
         self.camera = arcade.camera.Camera2D()
@@ -70,110 +63,6 @@ class GameView(WorldView):
         # Флаг для отображения стрелки
         self.show_arrow = False
 
-        # Настройка стен
-        self.wall_list = arcade.SpriteList()
-        center_x = settings.width // 2
-        center_y = settings.height // 2
-        wall_texture = arcade.load_texture('resources/background/nothing.png')
-        wall_width = 64
-
-        map_width = 10000
-        map_height = 10000
-
-        # Координаты границ карты
-        left_edge = center_x - map_width // 2
-        right_edge = center_x + map_width // 2
-        bottom_edge = center_y - map_height // 2
-        top_edge = center_y + map_height // 2
-
-        # дороги
-        road_angles = [0, 120, 240]
-        road_width = 800
-        road_length = 6000
-        safe_zone_radius = 2000
-
-        # по кругу
-        outer_radius = 2000
-        circumference = 2 * 3.14159 * outer_radius
-        num_walls = int(circumference / wall_width)
-
-        for i in range(num_walls):
-            angle = 2 * 3.14159 * i / num_walls
-            angle_deg = math.degrees(angle)
-            in_road_area = False
-            for road_angle in road_angles:
-                # зона пропуска для дороги
-                angle_diff = abs(angle_deg - road_angle)
-                if angle_diff > 180:
-                    angle_diff = 360 - angle_diff
-                # если угол стены близок к углу дороги, пропускаем ее
-                if angle_diff < 10:  # зона пропуска
-                    in_road_area = True
-                    break
-
-            if not in_road_area:
-                wall = arcade.Sprite()
-                wall.texture = wall_texture
-                wall.center_x = center_x + outer_radius * math.cos(angle)
-                wall.center_y = center_y + outer_radius * math.sin(angle)
-                wall.angle = angle_deg + 90
-                self.wall_list.append(wall)
-
-        # стены вдоль дорог
-        for road_angle in road_angles:
-            road_angle_rad = math.radians(road_angle)
-            dx = math.cos(road_angle_rad)
-            dy = math.sin(road_angle_rad)
-
-            # вектор для размещения стен по бокам дороги
-            perp_dx = -dy
-            perp_dy = dx
-
-            for distance in range(safe_zone_radius + 40, road_length, 64):
-                for side_offset in [-road_width // 2, road_width // 2]:
-                    wall = arcade.Sprite()
-                    wall.texture = wall_texture
-                    wall.center_x = center_x + dx * distance + perp_dx * side_offset
-                    wall.center_y = center_y + dy * distance + perp_dy * side_offset
-                    wall.angle = road_angle + 90
-                    self.wall_list.append(wall)
-
-        # Нижняя сторона
-        for x in range(left_edge + wall_width // 2, right_edge, wall_width):
-            wall = arcade.Sprite()
-            wall.texture = wall_texture
-            wall.center_x = x
-            wall.center_y = bottom_edge
-            wall.angle = 0
-            self.wall_list.append(wall)
-
-        # Верхняя сторона
-        for x in range(left_edge + wall_width // 2, right_edge, wall_width):
-            wall = arcade.Sprite()
-            wall.texture = wall_texture
-            wall.center_x = x
-            wall.center_y = top_edge
-            wall.angle = 0
-            self.wall_list.append(wall)
-
-        # Левая сторона
-        for y in range(bottom_edge + wall_width // 2, top_edge, wall_width):
-            wall = arcade.Sprite()
-            wall.texture = wall_texture
-            wall.center_x = left_edge
-            wall.center_y = y
-            wall.angle = 90
-            self.wall_list.append(wall)
-
-        # Правая сторона
-        for y in range(bottom_edge + wall_width // 2, top_edge, wall_width):
-            wall = arcade.Sprite()
-            wall.texture = wall_texture
-            wall.center_x = right_edge
-            wall.center_y = y
-            wall.angle = 90
-            self.wall_list.append(wall)
-
         # Настройки spaceship
         spaceship_texture = arcade.load_texture('resources/pixel/spaceship.png')
         self.spaceship = arcade.Sprite(scale=WORLD_SCALE)
@@ -184,75 +73,48 @@ class GameView(WorldView):
         self.buildings_list.append(self.spaceship)
 
         # Настройка Ness
-        self.ness = arcade.Sprite('resources/persons/alien_ness/ness_in_spacesuit_darked.png', scale=WORLD_SCALE)
+        self.ness = arcade.Sprite('resources/persons/alien_ness/ness_small.png', scale=WORLD_SCALE)
         ness_center_x = settings.width // 2 + 100
         ness_center_y = settings.height // 4
 
         self.ness.center_x = ness_center_x
         self.ness.center_y = ness_center_y
-        self.alien_list.append(self.ness)
+        self.npc_list = arcade.SpriteList()
+        self.npc_list.append(self.ness)
 
         # Настройка пришельца sor
         self.sor = arcade.Sprite('resources/persons/alien_sor/alien_sor_not_animated.png', scale=WORLD_SCALE)
         self.sor.center_x = settings.width // 2 - 150
         self.sor.center_y = settings.height // 4 + 500
-        self.alien_list.append(self.sor)
+        self.npc_list.append(self.sor)
 
-        # Настройка факелов
-        self.torch_list = arcade.SpriteList()
-        torch_texture = arcade.load_texture('resources/buildings/torch.png')
-        center_x = settings.width // 2
-        center_y = settings.height // 2
+        # Фонарики
+        keep_clear = [(0, 0), (-240, 0), (240, 0), self.ness.position, self.sor.position, (settings.width // 2, settings.height // 2)]
+        self.torch_list = make_lamps(positions((settings.width // 2, settings.height // 2), keep_clear))
+        # Знак у выхода в город и лес вокруг
+        self.sign = arcade.Sprite('resources/pixel/sign.png', scale=WORLD_SCALE)
+        self.sign.center_x, self.sign.center_y = 5190, 480
+        keep = [(0, 0, 500), (*self.ness.position, 300), (*self.sor.position, 300),
+                (settings.width // 2, settings.height // 2, 300),
+                *((lamp.center_x, lamp.bottom, 220) for lamp in self.torch_list)]
+        self.forest = Forest(keep)
 
-        # факелы
-        outer_radius = 1300
-        torch_spacing = 700
-
-        circumference = 2 * 3.14159 * outer_radius
-        # Количество факелов
-        num_torches = int(circumference / torch_spacing)
-
-        for i in range(num_torches):
-            angle = 2 * 3.14159 * i / num_torches
-
-            # Пропускаем места, где идут дороги
-            in_road_area = False
-            road_angles = [0, 120, 240]
-
-            if not in_road_area:
-                torch = arcade.Sprite(scale=WORLD_SCALE)
-                torch.texture = torch_texture
-                torch.center_x = center_x + outer_radius * math.cos(angle)
-                torch.center_y = center_y + outer_radius * math.sin(angle)
-                self.torch_list.append(torch)
-
-        road_width = 800
-        road_length = 4500
-        safe_zone_radius = 2000
-
-        for road_angle in road_angles:
-            road_angle_rad = math.radians(road_angle)
-            dx = math.cos(road_angle_rad)
-            dy = math.sin(road_angle_rad)
-
-            # Перпендикулярный вектор для факелов по бокам дороги
-            perp_dx = -dy
-            perp_dy = dx
-
-            # факелы вдоль дороги с большим интервалом
-            for distance in range(safe_zone_radius + 200, road_length, 800):
-                for side_offset in [road_width // 2 - 400, road_width // 2 - 400]:
-                    torch = arcade.Sprite(scale=WORLD_SCALE)
-                    torch.texture = torch_texture
-                    torch.center_x = center_x + dx * distance + perp_dx * side_offset
-                    torch.center_y = center_y + dy * distance + perp_dy * side_offset
-                    self.torch_list.append(torch)
+        self.lighting.lights = [Light(lamp.center_x, lamp.bottom, lamp.height * 0.85) for lamp in self.torch_list]
+        # корабль и стойки заслоняют луну и свет
+        self.lighting.casters = [self.spaceship, self.sign, *self.torch_list]
+        self.lighting.solids = [self.spaceship]
 
         # коллизия для spaceship
         self.spaceship.width = spaceship_texture.width * WORLD_SCALE
         self.spaceship.height = spaceship_texture.height * WORLD_SCALE
 
-        self.speaker_texture = arcade.load_texture('resources/persons/alien_ness/ness_in_spacesuit.png')
+        self.speaker_texture = arcade.load_texture('resources/persons/alien_ness/ness_small.png')
+
+        # сохранение могло остаться в чаще или внутри корабля: вывести игрока на открытое место
+        if not self.forest.free(self.alien.center_x, self.alien.bottom):
+            self.alien.position = settings.width // 2, settings.height // 2
+        while arcade.check_for_collision_with_list(self.alien, self.buildings_list):
+            self.alien.center_x += 32
 
         # Управление
         self.left_pressed = False
@@ -261,13 +123,21 @@ class GameView(WorldView):
         self.down_pressed = False
 
     def draw_world(self):
+        canvas = self.window.pixels
         self.bg_list.draw(pixelated=True)
-        self.wall_list.draw()
-        self.filter_list.draw()
-        self.torch_list.draw(pixelated=True)
-        self.buildings_list.draw(pixelated=True)
-        self.alien_list.draw(pixelated=True)
-        self.arrow_list.draw(pixelated=True)
+        (left, bottom), (width, height) = self._frame()
+        right, top = left + width * WORLD_SCALE, bottom + height * WORLD_SCALE
+        trees = self.forest.visible(left, bottom, right, top)
+        self.draw_night(self.ness, self.sor, *(tree for tree in trees if tree.shadow))
+        # всё стоящее по порядку от дальнего к ближнему; кто ниже героя, тот перед ним
+        things = [t for t in (self.spaceship, self.ness, self.sor, self.sign, *self.torch_list)
+                  if left - 500 < t.center_x < right + 500 and bottom - 500 < t.center_y < top + 500]
+        things = sorted(trees + things, key=lambda t: -t.bottom)
+        feet = self.alien.bottom
+        self.draw_figures(*(t for t in things if t.bottom >= feet))
+        canvas.layer("front")
+        hero = ((self.alien.center_x - left) / WORLD_SCALE, (self.alien.center_y - bottom) / WORLD_SCALE, 34.0)
+        self.draw_figures(*(t for t in things if t.bottom < feet), fade=(self.spaceship,), hole=hero)
 
     def on_update(self, delta_time):
         if self.paused:
@@ -293,8 +163,19 @@ class GameView(WorldView):
             self.alien.change_y = -settings.PLAYER_SPEED
 
         # Обновление позиций
+        start_x, start_y = self.alien.position
         self.alien_list.update()
         self.alien.update_animation(delta_time)
+        # лес и стволы: по осям порознь, чтобы вдоль кромки скользить, а не застревать
+        feet = self.alien.bottom - self.alien.center_y + 4
+        x, y = self.alien.position
+        if not self.forest.free(x, y + feet):
+            if self.forest.free(x, start_y + feet):
+                self.alien.center_y = start_y
+            elif self.forest.free(start_x, y + feet):
+                self.alien.center_x = start_x
+            else:
+                self.alien.position = start_x, start_y
         
         # Проверка перехода в городскую локацию
         if self.alien.center_x > 5230 and 110 <= self.alien.center_y <= 420:
@@ -315,10 +196,6 @@ class GameView(WorldView):
             self.show_arrow = True
             self.arrow.alpha = 255
 
-        if arcade.check_for_collision_with_list(self.alien, self.wall_list):
-            self.alien.center_x -= self.alien.change_x
-            self.alien.center_y -= self.alien.change_y
-
         # коллизия с spaceship
         if arcade.check_for_collision_with_list(self.alien, self.buildings_list):
             self.alien.center_x -= self.alien.change_x
@@ -332,8 +209,7 @@ class GameView(WorldView):
         if arcade.check_for_collision(self.alien, self.sor):
             self.alien.center_x -= self.alien.change_x
             self.alien.center_y -= self.alien.change_y
-        self.follow()
-        self.window.snow.update(delta_time, self.camera.position, 1 / WORLD_SCALE)
+        self.window.snow.update(delta_time, self.alien.position, 1 / WORLD_SCALE)
 
         # обновляем позицию стрелки над головой пришельца
         if self.show_arrow:

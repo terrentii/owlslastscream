@@ -26,11 +26,12 @@ def ease(t):
 
 
 HIT_SPRUCE, HIT_TOWER = 0.6, 0.45
+TOWER_TOP = 154  # верх мачты на экране
 TOUCH, STOP = 1.5, 3.8  # касание снега и остановка в последнем кадре
 GROUND = 56  # высота центра лежащего корабля
 SHIP = 104  # длина корабля в кадре посадки
 OPEN = 5.0  # когда начинает открываться люк
-CREW = ["persons/alien_in_spacesuit/steady_alien_spacesuit_right-export1", "persons/alien_ness/ness_in_spacesuit",
+CREW = ["persons/alien_in_spacesuit/steady_alien_spacesuit_right-export1", "persons/alien_ness/ness_small",
         "persons/alien_sor/alien_sor_not_animated", "persons/steady_alien_spacesuit_right-export"]
 
 
@@ -38,10 +39,9 @@ class Cutscene(arcade.View):
     def __init__(self):
         super().__init__()
         self.art = {name: arcade.load_texture(f"{ART}{name}.png") for name in
-                    ("space", "moon", "cloud0", "cloud1", "cloud2", "night", "tower",
+                    ("space", "moon", "earth", "cloud0", "cloud1", "cloud2", "night", "tower",
                      "spruce", "clearing")}
         self.light = DoorLight(self.window.ctx)
-        self.earth = {d: arcade.load_texture(f"{ART}earth_{d}.png") for d in range(40, 161, 4)}
         tree = self.art["spruce"]  # режется на полоски, чтобы качаться без поворота пикселей
         self.strips = [(y, tree.crop(0, y, tree.width, min(3, tree.height - y)))
                        for y in range(0, tree.height, 3)]
@@ -49,6 +49,9 @@ class Cutscene(arcade.View):
         for n in range(int(STOP * 60) + 2):  # крупные кадры посадки дорогие: готовим заранее
             pose = self.landing(n / 60, 400)  # от ширины холста зависят только x и y
             self.frame(pose["yaw"], pose["pitch"], pose["roll"], SHIP)
+        for n in range(int(4.0 * 60) + 2):
+            pose = self.tower_pose(n / 60, 300, 400)
+            self.frame(pose["yaw"], pose["pitch"], pose["roll"], pose["length"])
         self.doorway, self.door = self.open_hatch()  # кадры и рамка люка
         # (длительность, кадр, насколько густ снег относительно настройки игрока)
         self.shots = [(5.0, self.shot_space, 0), (6.5, self.shot_moon, 0),
@@ -115,6 +118,8 @@ class Cutscene(arcade.View):
             w, h = canvas.size
             duration, shot, _ = self.shots[self.index]
             shot(self.time, w, h)
+            if canvas.sprites:  # затемнение и подписи должны лечь поверх подвижных спрайтов
+                canvas.overlay()
             fade = max(1 - self.time / FADE, 1 - (duration - self.time) / FADE, 0)
             # удар переходит в следующий кадр встык, без затемнения
             if self.index in (3, 4) and self.time > duration - FADE:
@@ -146,23 +151,33 @@ class Cutscene(arcade.View):
             arcade.draw_lbwh_rectangle_filled(round(x), round(y), size, size,
                                               (*color, int(255 * min(1, life * 2))))
 
-    def backdrop(self, name, w, h, dx=0, dy=0):
+    def sprite(self, texture, x, y, alpha=255):
+        """Подвижная картинка с центром в (x, y): едет плавно, по точкам экрана."""
+        self.window.pixels.sprite(texture, x - texture.width // 2, y - texture.height // 2, alpha)
+
+    def backdrop(self, name, w, h, dx=0, dy=0, moving=False):
         art = self.art[name]
+        if moving:
+            self.window.pixels.sprite(art, (w - art.width) // 2 + dx, dy)
+            return
         arcade.draw_texture_rect(art, arcade.LBWH((w - art.width) // 2 + round(dx), round(dy),
                                                   art.width, art.height), pixelated=True)
 
     def frame(self, yaw, pitch, roll, length, hatch=0.0):
         """Картинка корабля для позы; углы округляются, чтобы кадры переиспользовались."""
-        key = (round(yaw / 6) * 6, round(pitch / 6) * 6, round(roll / 6) * 6 % 360,
+        key = (round(yaw / 4) * 4, round(pitch / 4) * 4, round(roll / 4) * 4 % 360,
                length, round(hatch, 1))
         if key not in self.frames:
             image, points = render(*key)
             self.frames[key] = (arcade.Texture(image), points)
         return self.frames[key]
 
-    def ship(self, x, y, yaw=0.0, pitch=0.0, roll=0.0, length=40, hatch=0.0, flame=True):
+    def ship(self, x, y, yaw=0.0, pitch=0.0, roll=0.0, length=40, hatch=0.0, flame=True, moving=True):
         """Рисует корабль в нужном положении, возвращает его опорные точки на экране."""
         texture, points = self.frame(yaw, pitch, roll, length, hatch)
+        if moving:  # пламя и всё дальнейшее идут на верхний слой
+            self.sprite(texture, x, y)
+            self.window.pixels.overlay()
         x, y = round(x), round(y)
         if flame:  # след из сопел, против направления носа
             (nx, ny), (tx, ty) = points["nose"], points["tail"]
@@ -173,7 +188,9 @@ class Cutscene(arcade.View):
                 arcade.draw_lbwh_rectangle_filled(
                     round(x + tx + dx * n * 3), round(y + ty + dy * n * 3 + random.randint(-1, 1)),
                     size, size, (130, 235, 200, 230 - n * 28))
-        draw_texture(texture, x, y)
+        if not moving:
+            arcade.draw_texture_rect(texture, arcade.LBWH(x - texture.width // 2, y - texture.height // 2,
+                                                          texture.width, texture.height), pixelated=True)
         return {name: (x + px, y + py) for name, (px, py) in points.items()}
 
     def smoke(self, x, y):
@@ -187,17 +204,16 @@ class Cutscene(arcade.View):
 
     # ---------- кадры ----------
     def shot_space(self, t, w, h):
-        self.backdrop("space", w, h, dx=-t * 5)
+        self.backdrop("space", w, h, dx=-t * 5, moving=True)
         # подходит к зрителю боком и покачивается, показывая то брюхо, то спину
         self.ship(lerp(-30, w * 0.62, t / 5), h * 0.46 + 3 * math.sin(t * 2),
                   yaw=lerp(-35, 10, ease(t / 5)), roll=22 * math.sin(t * 1.5))
 
     def shot_moon(self, t, w, h):
-        self.backdrop("space", w, h, dx=-25 - t * 5)
+        self.backdrop("space", w, h, dx=-25 - t * 5, moving=True)
         k = t / 6.5
-        size = 40 + round(120 * min(1.0, k) ** 1.6 / 4) * 4
-        draw_texture(self.earth[size], w / 2 + lerp(110, 30, k), h * lerp(0.62, 0.42, k))
-        draw_texture(self.art["moon"], lerp(w / 2 + 20, -60, k), h * 0.45 - t * 3)
+        self.sprite(self.art["earth"], w / 2 + lerp(120, 40, k), h * lerp(0.6, 0.45, k))
+        self.sprite(self.art["moon"], lerp(w / 2 + 20, -60, k), h * 0.45 - t * 3)
         turn = ease((t - 1.6) / 3.0)  # «бочка» на фоне Луны
         self.ship(lerp(w * 0.16, w / 2 + 30, k), h * 0.36 + 26 * math.sin(k * math.pi),
                   yaw=30 * math.sin(k * math.tau), pitch=lerp(14, -6, k), roll=360 * turn)
@@ -210,7 +226,7 @@ class Cutscene(arcade.View):
                    (i * 137) % (w + 100) - 50 - t * 10, i % 3) for i in range(10)]
         for y, x, kind in clouds:
             if kind != 2:
-                draw_texture(self.art[f"cloud{kind}"], x, y)
+                self.sprite(self.art[f"cloud{kind}"], x, y)
         dx, dy = self.shake(t, 1.5, 6, 2)
         rough = ease((t - 1.5) / 1.5)  # буран подхватывает корабль
         self.ship(w / 2 + lerp(-40, 30, t / 5) + dx, h * lerp(0.62, 0.4, t / 5) + dy,
@@ -218,7 +234,7 @@ class Cutscene(arcade.View):
                   roll=55 * math.sin(t * 2.6) * rough, flame=random.random() > 0.3 or t < 2)
         for y, x, kind in clouds:
             if kind == 2:  # ближние облака перед кораблём
-                draw_texture(self.art["cloud2"], x, y, alpha=190)
+                self.sprite(self.art["cloud2"], x, y, alpha=190)
         self.window.snow.draw()
 
     def places(self, w):
@@ -230,10 +246,10 @@ class Cutscene(arcade.View):
         self.backdrop("night", w, h, dx=sx, dy=sy - 6)
         spruce_x, tower_x = self.places(w)
         tower = self.art["tower"]
-        draw_texture(tower, tower_x + sx, 14 + tower.height / 2 + sy)
+        draw_texture(tower, tower_x + sx, TOWER_TOP - tower.height / 2 + sy)
         if lamp:
             on = int(self.total_time(t) * 2) % 2 == 0
-            x, y = round(tower_x + sx) - 1, round(14 + tower.height - 1 + sy)
+            x, y = round(tower_x + sx) - 1, round(TOWER_TOP - 1 + sy)
             if on:
                 arcade.draw_circle_filled(x + 1.5, y + 1.5, 5, (255, 60, 60, 60))
             arcade.draw_lbwh_rectangle_filled(x, y, 3, 3, (255, 70, 70) if on else (110, 30, 30))
@@ -272,43 +288,52 @@ class Cutscene(arcade.View):
                       roll=lerp(20, 0, k))
         else:  # подбросило и закрутило в сторону вышки
             k = after / (3.0 - HIT_SPRUCE)
-            x = lerp(spruce_x, tower_x - 26, k)
+            x = lerp(spruce_x, tower_x - 70, k)
             y = lerp(top + 6, 140, k) + 22 * math.sin(min(1, k) * math.pi)
             if random.random() < 0.5:
                 self.smoke(x - 14, y)
             self.draw_particles()
-            self.ship(x, y, yaw=lerp(0, 360, ease(k)), pitch=30 * math.sin(after * 4),
+            self.ship(x, y, yaw=lerp(0, 360, ease(k)), pitch=30 * math.sin(after * 4) * (1 - k) + 10 * k,
                       roll=360 * ease(k), flame=random.random() > 0.4)
         self.window.snow.draw()
 
+    def tower_pose(self, t, tower_x, w):
+        """Корабль у вышки: подлёт с той же скоростью, удар, уход за лес."""
+        if t < HIT_TOWER:
+            k = t / HIT_TOWER
+            return dict(x=lerp(tower_x - 70, tower_x - 8, k), y=lerp(140, 142, k),
+                        yaw=0, pitch=10, roll=0, length=40)
+        k = (t - HIT_TOWER) / 3.2
+        return dict(x=lerp(tower_x - 8, w + 40, k), y=142 + 24 * math.sin(k * 2.6) - 70 * k * k,
+                    yaw=lerp(0, 50, k), pitch=lerp(10, -25, k), roll=600 * k,
+                    length=max(22, round(40 - 20 * k)))  # удаляется: по пикселю, а не скачками
+
     def shot_tower(self, t, w, h):
         tower_x = self.places(w)[1]
-        sx, sy = self.shake(t, HIT_TOWER, 0.8, 5)
+        # толчок: затухающее качание, а не случайная тряска; дробная часть идёт сдвигом слоя
+        after = t - HIT_TOWER
+        power = 4 * max(0.0, 1 - after / 0.7) if after >= 0 else 0
+        sx, sy = power * math.sin(after * 38), power * 0.6 * math.sin(after * 47)
+        ix, iy = math.ceil(sx), math.ceil(sy)
         lamp = t < HIT_TOWER or (t < 1.4 and random.random() < 0.4)
-        self.scene_forest(t, w, h, lamp=lamp, sx=sx, sy=sy)
+        self.scene_forest(t, w, h, lamp=lamp, sx=ix, sy=iy)
+        self.window.pixels.shift(ix - sx, iy - sy)
         if self.once("hit", HIT_TOWER):
             self.burst(tower_x - 4, 142, 45, (255, 220, 120), 100, life=1.1)
             self.burst(tower_x - 4, 142, 18, (190, 70, 70), 55, size=3, gravity=110)
-        if t < HIT_TOWER:
-            k = t / HIT_TOWER
-            self.ship(lerp(tower_x - 26, tower_x - 6, k), lerp(140, 142, k), pitch=10)
-        else:  # улетает далеко за лес: упадёт он не здесь
-            k = (t - HIT_TOWER) / 3.2
-            x = lerp(tower_x - 6, w + 40, k)
-            y = 142 + 24 * math.sin(k * 2.6) - 70 * k * k
-            if k < 1:
-                self.smoke(x - 12, y)
-            self.draw_particles()
-            length = max(20, 40 - 4 * int(k * 5))  # удаляется и уменьшается
-            self.ship(x, y, yaw=lerp(0, 50, k), pitch=-lerp(0, 25, k), roll=600 * k,
-                      length=length, flame=False)
+        pose = self.tower_pose(t, tower_x, w)
+        x, y = pose.pop("x") + sx, pose.pop("y") + sy
+        if t >= HIT_TOWER and x < w + 40:
+            self.smoke(x - 12, y)
+        self.draw_particles()
+        self.ship(x, y, flame=t < HIT_TOWER, **pose)
         if HIT_TOWER <= t < HIT_TOWER + 0.08:
             arcade.draw_lbwh_rectangle_filled(0, 0, w, h, (255, 240, 210, 200))
         self.window.snow.draw()
 
     def landing(self, t, w):
         """Положение корабля в последнем кадре: заход, юзом по снегу, остановка."""
-        end = w / 2 + 40
+        end = round(w / 2) + 40
         start = end - min(150, w * 0.4)
         if t < TOUCH:
             k = t / TOUCH
@@ -363,7 +388,7 @@ class Cutscene(arcade.View):
         smoking = t < TOUCH or random.random() < (0.3 if t < 6 else 0.1)
         if smoking:
             self.smoke(x - 30 if t < STOP else x - 26, y + 14)
-        self.ship(x + sx, y + sy, length=SHIP, flame=False, **{
+        self.ship(x + sx, y + sy, length=SHIP, flame=False, moving=t < STOP, **{
             k: v for k, v in pose.items() if k not in ("x", "y")})
         pile = ease((t - TOUCH) / (STOP - TOUCH))  # сугроб растёт, пока корабль скользит
         x0, y0, x1, y1, size = self.door

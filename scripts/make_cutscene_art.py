@@ -13,7 +13,6 @@ from scripts.make_title_art import (EARTH, H, OY, W, aurora, disk, forest, glow,
                                     moon_disk, ridge, sky, spruce)
 
 OUT = "resources/cutscene/"
-EARTH_SIZES = range(40, 161, 4)
 
 
 def space():
@@ -37,17 +36,15 @@ def moon_ball():
     moon_disk(88).save(OUT + "moon.png")
 
 
-def earth_balls():
-    """Земля растёт без растяжения картинки: каждый размер нарисован отдельно."""
-    for d in EARTH_SIZES:
-        pad = max(3, d // 14)
-        img = Image.new("RGBA", (d + pad * 2, d + pad * 2))
-        draw = ImageDraw.Draw(img)
-        for i in range(pad, 0, -1):  # атмосфера
-            draw.ellipse([pad - i, pad - i, pad + d - 1 + i, pad + d - 1 + i],
-                         fill=(90, 160, 240, int(150 * (1 - i / (pad + 1)))))
-        img.alpha_composite(disk("earth", d, EARTH), (pad, pad))
-        img.save(f"{OUT}earth_{d}.png")
+def earth_ball():
+    d, pad = 130, 9
+    img = Image.new("RGBA", (d + pad * 2, d + pad * 2))
+    draw = ImageDraw.Draw(img)
+    for i in range(pad, 0, -1):  # атмосфера
+        draw.ellipse([pad - i, pad - i, pad + d - 1 + i, pad + d - 1 + i],
+                     fill=(90, 160, 240, int(150 * (1 - i / (pad + 1)))))
+    img.alpha_composite(disk("earth", d, EARTH), (pad, pad))
+    img.save(OUT + "earth.png")
 
 
 def clouds():
@@ -80,11 +77,11 @@ def night_forest():
 
 def tower():
     """Обычная красно-белая мачта."""
-    w, h = 35, 140
+    w, h = 45, 176  # ноги уходят за нижний край кадра: мачта не висит
     img = Image.new("RGBA", (w, h))
     d = ImageDraw.Draw(img)
     top, mid = 14, w // 2
-    half = lambda y: 3 + (y - top) * 13 // (h - top)
+    half = lambda y: 3 + (y - top) * 13 // 126
     for y in range(top, h - 10, 10):
         a, b = half(y), half(min(h - 1, y + 10))
         d.line([(mid - a, y), (mid + b, y + 10)], fill=(255, 255, 255))
@@ -130,7 +127,7 @@ def clearing():
 if __name__ == "__main__":
     space()
     moon_ball()
-    earth_balls()
+    earth_ball()
     clouds()
     night_forest()
     tower()

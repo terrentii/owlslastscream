@@ -223,15 +223,15 @@ def title():
     moon(img, 452, 96, 26)
 
     # корабль в сугробе
-    ship = render(yaw=28, pitch=-8, roll=4, length=96)[0]
-    sprite(img, ship, (432, 217))  # по видимым пикселям, чтобы лежал на снегу
+    ship = render(yaw=28, pitch=-8, roll=4, length=150)[0]
+    sprite(img, ship, (452, 222))  # по видимым пикселям, чтобы лежал на снегу
     d = ImageDraw.Draw(img)
-    for box in [(366, 192, 424, 220), (390, 196, 476, 228), (444, 188, 500, 218)]:
+    for box in [(382, 205, 444, 231), (418, 210, 510, 236), (478, 202, 540, 230)]:
         d.ellipse(box, fill=(116, 146, 180))
 
     # команда из четырёх: родные пиксели, как в игре
     for path, x, y, flip in [
-        ("persons/alien_ness/ness_in_spacesuit", 206, 214, False),
+        ("persons/alien_ness/ness_small", 206, 214, False),
         ("persons/steady_alien_spacesuit_right-export", 240, 219, False),
         ("persons/alien_sor/alien_sor_not_animated", 270, 213, False),
         ("persons/steady_alien_spacesuit_right-export", 386, 223, True),

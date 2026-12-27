@@ -1,6 +1,9 @@
 """Общая обвязка игровых локаций: пиксельный холст, снег, диалог и пауза."""
+import math
+
 import arcade
 
+from src.light import Lighting
 from src.pixel import WORLD_SCALE, big_text, draw_texture
 from src.ui import EDGE, PANEL, TEXT, pixel_panel, pixel_text
 
@@ -10,6 +13,25 @@ class WorldView(arcade.View):
         self.window.pixels.fit()
         self.window.pixels.setup(self.camera, zoom=1 / WORLD_SCALE)
         self.window.snow.resize(*self.window.pixels.size)
+
+    @property
+    def lighting(self):
+        if not hasattr(self, "_lighting"):
+            self._lighting = Lighting(self.window.ctx)
+        return self._lighting
+
+    def _frame(self):
+        """Мировая точка левого нижнего угла холста и его размер."""
+        width, height = self.window.pixels.full
+        x, y = self.camera.position
+        return (x - width * WORLD_SCALE / 2, y - height * WORLD_SCALE / 2), (width, height)
+
+    def draw_night(self, *figures):
+        """Ночь и тени на землю; `figures` и сам герой тоже отбрасывают тень."""
+        self.lighting.ground(*self._frame(), figures=(self.alien, *figures))
+
+    def draw_figures(self, *figures, **options):
+        self.lighting.draw(figures, *self._frame(), **options)
 
     def on_show_view(self):
         self.left_pressed = self.right_pressed = False
@@ -22,22 +44,34 @@ class WorldView(arcade.View):
         super().on_resize(width, height)
         self.fit_camera()
 
-    def follow(self):
-        """Камера за героем, по целым пикселям холста, чтобы картинка не дрожала."""
-        x = round(self.alien.center_x / WORLD_SCALE) * WORLD_SCALE
-        y = round((self.alien.center_y) / WORLD_SCALE) * WORLD_SCALE
-        self.camera.position = x, y
-
     def draw_world(self):
         raise NotImplementedError
+
+    def draw_player(self):
+        self.draw_figures(self.alien)
+        self.arrow_list.draw(pixelated=True)
 
     def on_draw(self):
         canvas = self.window.pixels
         with canvas.frame():
-            self.window.pixels.setup(self.camera, zoom=1 / WORLD_SCALE)
+            x, y = self.alien.center_x, self.alien.center_y
+            half_w, half_h = canvas.full[0] / 2, canvas.full[1] / 2
+            # левый нижний угол кадра в пикселях холста: целая часть камерой, дробная сдвигом
+            left, bottom = x / WORLD_SCALE - canvas.width / 2, y / WORLD_SCALE - canvas.height / 2
+            canvas.setup(self.camera, zoom=1 / WORLD_SCALE)
+            self.camera.position = ((math.floor(left) + half_w) * WORLD_SCALE,
+                                    (math.floor(bottom) + half_h) * WORLD_SCALE)
             self.camera.use()
             self.draw_world()
-            canvas.camera.use()  # дальше всё в пикселях холста
+            canvas.shift(left - math.floor(left), bottom - math.floor(bottom))
+            canvas.overlay()
+            # герой всегда в одной точке экрана, ровно по пиксельной сетке
+            canvas.setup(self.camera, zoom=1 / WORLD_SCALE)
+            self.camera.position = (x + (half_w - canvas.width // 2) * WORLD_SCALE,
+                                    y + (half_h - canvas.height // 2) * WORLD_SCALE)
+            self.camera.use()
+            self.draw_player()
+            canvas.layer("ui")  # дальше всё в пикселях холста, поверх ёлок
             self.window.snow.draw()
             if self.dialogue_active:
                 self.draw_dialogue(*canvas.size)

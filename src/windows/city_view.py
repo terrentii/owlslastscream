@@ -1,6 +1,7 @@
 import arcade
 import random
 import math
+from src.light import Light
 from src.pixel import WORLD_SCALE
 from src.settings import settings
 from src.windows.world_view import WorldView
@@ -79,7 +80,7 @@ class CityView(WorldView):
             wall.center_x, wall.center_y = right_edge, y
             self.wall_list.append(wall)
 
-        self.speaker_texture = arcade.load_texture('resources/persons/alien_ness/ness_in_spacesuit.png')
+        self.speaker_texture = arcade.load_texture('resources/persons/alien_ness/ness_small.png')
 
         # Управление
         self.left_pressed = self.right_pressed = self.up_pressed = self.down_pressed = False
@@ -102,7 +103,7 @@ class CityView(WorldView):
         self.sor_list.append(self.sor)
 
         # Пришелец Ness (У магазина)
-        ness1_texture = arcade.load_texture('resources/persons/alien_ness/ness_in_spacesuit_darked.png')
+        ness1_texture = arcade.load_texture('resources/persons/alien_ness/ness_small.png')
         self.ness1 = arcade.Sprite(ness1_texture, scale=WORLD_SCALE)
         self.ness1.center_x = -50
         self.ness1.center_y = 2020
@@ -110,12 +111,17 @@ class CityView(WorldView):
         self.ness1_list.append(self.ness1)
 
         # Пришелец Ness (У дороги)
-        ness2_texture = arcade.load_texture('resources/persons/alien_ness/ness_in_spacesuit_darked.png')
+        ness2_texture = arcade.load_texture('resources/persons/alien_ness/ness_small.png')
         self.ness2 = arcade.Sprite(ness2_texture, scale=WORLD_SCALE)
         self.ness2.center_x = -2180
         self.ness2.center_y = -850
         self.ness2_list = arcade.SpriteList()
         self.ness2_list.append(self.ness2)
+
+        # Свет: луна и окно магазина
+        self.lighting.lights = [Light(self.shop.center_x, self.shop.bottom - 20, radius=420,
+                                      color=(1.0, 0.86, 0.6))]
+        self.lighting.casters = self.lighting.solids = [self.shop]
 
         # Диалоговые состояния
         self.dialogue_active = False
@@ -124,12 +130,8 @@ class CityView(WorldView):
     def draw_world(self):
         self.bg_list.draw(pixelated=True)
         self.wall_list.draw()
-        self.shop_list.draw(pixelated=True)
-        self.sor_list.draw(pixelated=True)
-        self.ness1_list.draw(pixelated=True)
-        self.ness2_list.draw(pixelated=True)
-        self.alien_list.draw(pixelated=True)
-        self.arrow_list.draw(pixelated=True)
+        self.draw_night(self.sor, self.ness1, self.ness2)
+        self.draw_figures(self.shop, self.sor, self.ness1, self.ness2)
 
     def on_update(self, delta_time):
         if self.paused:
@@ -166,8 +168,7 @@ class CityView(WorldView):
             self.alien.center_y -= self.alien.change_y
 
         # Камера
-        self.follow()
-        self.window.snow.update(delta_time, self.camera.position, 1 / WORLD_SCALE)
+        self.window.snow.update(delta_time, self.alien.position, 1 / WORLD_SCALE)
 
         # Стрелка
         if self.show_arrow:

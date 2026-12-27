@@ -14,10 +14,11 @@ BODY = [(28, 29, 40), (46, 49, 62)]
 SEAM = [(17, 17, 26), (28, 29, 40)]  # полоса между «крыльями»
 GLASS = [(22, 38, 52), (34, 56, 70), (52, 92, 104), (150, 214, 214)]
 # (материал, центр, радиусы) в долях половины длины
+FLAT = 0.7  # вся модель сплюснута по высоте
 PARTS = [
     ("body", (-0.26, 0.02, 0.0), (0.76, 0.62, 0.72)),
     ("body", (0.04, -0.08, 0.0), (0.66, 0.5, 0.62)),
-    ("glass", (0.3, 0.19, 0.0), (0.5, 0.38, 0.46)),
+    ("glass", (0.34, 0.09, 0.0), (0.43, 0.36, 0.55)),
 ]
 
 
@@ -46,45 +47,54 @@ def _matrix(yaw, pitch, roll):
     return mul(rot(0, 24), mul(rot(2, pitch), mul(rot(1, yaw), rot(0, roll))))
 
 
-def render(yaw=0.0, pitch=0.0, roll=0.0, length=48, hatch=0.0, door=True):
+def render(yaw=0.0, pitch=0.0, roll=0.0, length=48, hatch=0.0, door=True, halo=True):
     """Возвращает (картинка, точки): nose, tail, hatch_left, hatch_right в пикселях от центра, y вверх."""
     m = _matrix(yaw, pitch, roll)
     unit = length / 2
     size = int(length * 1.4) | 1
     mid = size // 2
-    back = lambda v: [m[0][i] * v[0] + m[1][i] * v[1] + m[2][i] * v[2] for i in range(3)]
-    fwd = lambda v: [m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2] for i in range(3)]
+    squash = (1.0, FLAT, 1.0)  # модель -> экран: сначала сплюснуть, потом повернуть
+    back = lambda v: [(m[0][i] * v[0] + m[1][i] * v[1] + m[2][i] * v[2]) / squash[i] for i in range(3)]
+    fwd = lambda v: [m[i][0] * v[0] + m[i][1] * v[1] * FLAT + m[i][2] * v[2] for i in range(3)]
     ray = back((0, 0, -1))
     light = (0.45, 0.72, 0.53)
     img = Image.new("RGBA", (size, size))
     px = img.load()
     owner, depth = {}, {}
-    discs = []
-    for _, c, r in PARTS:
+    parts = []  # всё, что не зависит от пикселя, считается один раз
+    rx, ry, rz = ray
+    for n, (_, c, r) in enumerate(PARTS):
         vx, vy, _z = fwd(c)
-        discs.append((mid + vx * unit, mid - vy * unit, (max(r) * unit + 1) ** 2))
+        a, b, d = rx / r[0], ry / r[1], rz / r[2]
+        parts.append((n, mid + vx * unit, mid - vy * unit, (max(r) * unit + 1) ** 2,
+                      c[0], c[1], c[2], 1 / r[0], 1 / r[1], 1 / r[2], a, b, d, a * a + b * b + d * d))
+    (m00, m01, m02), (m10, m11, m12), (m20, m21, m22) = m
+    sqrt = math.sqrt
 
     for iy in range(size):
+        sy = (mid - iy) / unit
         for ix in range(size):
-            seen = [n for n, (cx, cy, rr) in enumerate(discs) if (ix - cx) ** 2 + (iy - cy) ** 2 <= rr]
-            if not seen:
-                continue
-            origin = back(((ix - mid) / unit, (mid - iy) / unit, 4.0))
             best = None
-            for n in seen:
-                _, c, r = PARTS[n]
-                p = [(origin[i] - c[i]) / r[i] for i in range(3)]
-                v = [ray[i] / r[i] for i in range(3)]
-                a = v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
-                b = p[0] * v[0] + p[1] * v[1] + p[2] * v[2]
-                disc = b * b - a * (p[0] * p[0] + p[1] * p[1] + p[2] * p[2] - 1)
+            for n, cx, cy, rr, x0, y0, z0, ix_, iy_, iz_, va, vb, vc, vv in parts:
+                if (ix - cx) * (ix - cx) + (iy - cy) * (iy - cy) > rr:
+                    continue
+                if best is None:
+                    sx = (ix - mid) / unit
+                    ox = m00 * sx + m10 * sy + m20 * 4.0
+                    oy = (m01 * sx + m11 * sy + m21 * 4.0) / FLAT
+                    oz = m02 * sx + m12 * sy + m22 * 4.0
+                    best = (1e9, -1)
+                px_, py_, pz_ = (ox - x0) * ix_, (oy - y0) * iy_, (oz - z0) * iz_
+                half = px_ * va + py_ * vb + pz_ * vc
+                disc = half * half - vv * (px_ * px_ + py_ * py_ + pz_ * pz_ - 1)
                 if disc >= 0:
-                    t = (-b - math.sqrt(disc)) / a
-                    if best is None or t < best[0]:
+                    t = (-half - sqrt(disc)) / vv
+                    if t < best[0]:
                         best = (t, n)
-            if best is None:
+            if best is None or best[1] < 0:
                 continue
             t, n = best
+            origin = (ox, oy, oz)
             material, c, r = PARTS[n]
             x, y, z = hit = [origin[i] + t * ray[i] for i in range(3)]
             normal = fwd([(hit[i] - c[i]) / r[i] ** 2 for i in range(3)])
@@ -95,10 +105,10 @@ def render(yaw=0.0, pitch=0.0, roll=0.0, length=48, hatch=0.0, door=True):
             else:
                 level = int(lit > 0.35)
                 color = SEAM[level] if abs(z) < 0.08 and y > 0 else BODY[level]
-                if door and z > 0 and -0.46 < x < 0.26 and -0.42 < y < 0.14:  # люк на борту
-                    if y > 0.14 - 0.56 * hatch:
+                if door and z > 0 and -0.46 < x < 0.26 and -0.52 < y < 0.24:  # люк на борту
+                    if y > 0.24 - 0.76 * hatch:
                         color = (170, 250, 220)  # ровный бирюзовый свет
-                    elif min(x + 0.46, 0.26 - x, 0.14 - y) < 1.6 / length:
+                    elif min(x + 0.46, 0.26 - x, 0.24 - y) < 1.6 / length:
                         color = OUTLINE
                 if x < -0.97 and abs(y) < 0.13:
                     color = (130, 235, 200)  # сопло
@@ -120,8 +130,8 @@ def render(yaw=0.0, pitch=0.0, roll=0.0, length=48, hatch=0.0, door=True):
         px[q] = (*OUTLINE, 255)
 
     # ореолы и яркая середина у видимых огней
-    halo = Image.new("RGBA", img.size)
-    hp = halo.load()
+    glow = Image.new("RGBA", img.size)
+    hp = glow.load()
     cores = []
     reach = max(1, length // 24)
     for point in LIGHTS:
@@ -135,7 +145,8 @@ def render(yaw=0.0, pitch=0.0, roll=0.0, length=48, hatch=0.0, door=True):
                 qx, qy = ix + dx, iy + dy
                 if 0 <= qx < size and 0 <= qy < size and abs(dx) + abs(dy) <= reach + 1:
                     hp[qx, qy] = (*YELLOW, max(hp[qx, qy][3], 70))
-    img.alpha_composite(halo)
+    if halo:
+        img.alpha_composite(glow)
     px = img.load()
     for q in cores:
         px[q] = (255, 252, 150, 255)
@@ -144,6 +155,6 @@ def render(yaw=0.0, pitch=0.0, roll=0.0, length=48, hatch=0.0, door=True):
         vx, vy, _ = fwd(point)
         return (vx * unit, vy * unit)
 
-    points = {"nose": anchor((0.82, 0.1, 0)), "tail": anchor((-1.02, 0.02, 0)),
-              "hatch_left": anchor(_side(-0.46, -0.4, 1)), "hatch_right": anchor(_side(0.26, -0.4, 1))}
+    points = {"nose": anchor((0.78, 0.04, 0)), "tail": anchor((-1.02, 0.02, 0)),
+              "hatch_left": anchor(_side(-0.46, -0.5, 1)), "hatch_right": anchor(_side(0.26, -0.5, 1))}
     return img, points
