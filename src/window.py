@@ -1,11 +1,27 @@
 """Окно игры: настройки экрана, музыка, общий снег и переключение экранов."""
 import arcade
+import pyglet
 
 from src import config
 from src.pixel import Canvas
 from src.snow import Snow
 
 ICON = "resources/program_needz/logo.png"
+
+
+def _russian_keys():
+    """Коды русских букв -> латинская клавиша на том же месте клавиатуры."""
+    place = dict(zip("йцукенгшщзфывапролдячсмить", "qwertyuiopasdfghjklzxcvbnm"))
+    koi = "юабцдефгхийклмнопярстужвьызшэщчъ"  # в этом порядке идут кириллические коды X11
+    table = {}
+    for russian, latin in place.items():
+        for code in (0x6C0 + koi.index(russian), 0x6E0 + koi.index(russian),  # X11, обе высоты
+                     ord(russian), ord(russian.upper())):                    # Windows, macOS
+            table[code] = table[0x01000000 + code] = ord(latin)
+    return table
+
+
+RUSSIAN_KEYS = _russian_keys()
 
 
 class GameWindow(arcade.Window):
@@ -17,7 +33,6 @@ class GameWindow(arcade.Window):
         self.set_minimum_size(800, 600)
         arcade.load_font("resources/fonts/Tiny5-Regular.ttf")
         try:
-            import pyglet
             self.set_icon(pyglet.image.load(ICON))
         except Exception as e:
             print(f"Не удалось поставить значок: {e}")
@@ -29,6 +44,12 @@ class GameWindow(arcade.Window):
         self.fps_text = arcade.Text("", 3, 3, (160, 200, 190, 255), 6, font_name="Tiny5")
         self.fps = 0.0
         self.last_frame = None
+
+    def dispatch_event(self, event_type, *args):
+        # управление не зависит от раскладки: экраны получают латинские коды
+        if event_type in ("on_key_press", "on_key_release"):
+            args = (RUSSIAN_KEYS.get(args[0], args[0]), *args[1:])
+        return super().dispatch_event(event_type, *args)
 
     def apply_display(self):
         if self.cfg["fullscreen"]:
@@ -48,8 +69,25 @@ class GameWindow(arcade.Window):
             print(f"Failed to load music: {e}")
 
     def apply_volume(self):
+        pyglet.clock.unschedule(self._fade)
         if self.music_player:
             self.music_player.volume = self.cfg["volume"] / 10
+
+    def fade_music(self, level, seconds):
+        """Плавно меняет громкость музыки; level — доля от громкости в настройках."""
+        pyglet.clock.unschedule(self._fade)
+        if self.music_player:
+            start, self.faded = self.music_player.volume, 0.0
+            self.fade = start, self.cfg["volume"] / 10 * level, seconds
+            pyglet.clock.schedule_interval(self._fade, 1 / 60)
+
+    def _fade(self, dt):
+        start, end, seconds = self.fade
+        self.faded += min(dt, 0.05)  # долгий кадр (загрузка игры) не съедает переход
+        k = min(1.0, self.faded / seconds)
+        self.music_player.volume = start + (end - start) * k * k * (3 - 2 * k)
+        if k >= 1.0:
+            pyglet.clock.unschedule(self._fade)
 
     def draw_fps(self):
         """Вызывается в конце кадра каждого экрана, внутри canvas.frame()."""

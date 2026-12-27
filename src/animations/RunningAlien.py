@@ -1,6 +1,6 @@
 import arcade
-from src.registry import ALIEN_IDLE_RIGHT_PATH, \
-    ALIEN_RUNNING_IN_SPACESUIT_PATH
+from src.registry import (ALIEN_IDLE_LEFT_PATH, ALIEN_IDLE_RIGHT_PATH, ALIEN_RUNNING_IN_SPACESUIT_PATH,
+                          ALIEN_RUNNING_LEFT_PATH)
 
 
 class RunningAlien(arcade.Sprite):
@@ -17,14 +17,13 @@ class RunningAlien(arcade.Sprite):
             # движение вправо
             alien_run_right = arcade.load_texture(f'{ALIEN_RUNNING_IN_SPACESUIT_PATH}{frame_number}.png')
             self.running_textures_right.append(alien_run_right)
-            # движение влево
-            alien_run_left = arcade.load_texture(f'{ALIEN_RUNNING_IN_SPACESUIT_PATH}{frame_number}.png')
-            alien_run_left = alien_run_left.flip_left_right()
+            # движение влево: не отражение на лету, иначе лампочка переехала бы на другую руку
+            alien_run_left = arcade.load_texture(f'{ALIEN_RUNNING_LEFT_PATH}{frame_number}.png')
             self.running_textures_left.append(alien_run_left)
 
         # idle
         self.idle_texture_right = arcade.load_texture(ALIEN_IDLE_RIGHT_PATH)
-        self.idle_texture_left = self.idle_texture_right.flip_left_right()
+        self.idle_texture_left = arcade.load_texture(ALIEN_IDLE_LEFT_PATH)
 
         self.texture = self.running_textures_right[0]
         self._facing_right = True

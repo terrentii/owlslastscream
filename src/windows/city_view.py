@@ -1,6 +1,7 @@
 import arcade
 import random
 import math
+from src.idle import Fidget
 from src.light import Light
 from src.pixel import WORLD_SCALE
 from src.settings import settings
@@ -95,7 +96,7 @@ class CityView(WorldView):
         self.shop_list.append(self.shop)
 
         # Пришелец Sor
-        sor_texture = arcade.load_texture('resources/persons/alien_sor/alien_sor_not_animated.png')
+        sor_texture = arcade.load_texture('resources/persons/alien_sor/sor_light.png')
         self.sor = arcade.Sprite(sor_texture, scale=WORLD_SCALE)
         self.sor.center_x = -670
         self.sor.center_y = 2380
@@ -118,6 +119,8 @@ class CityView(WorldView):
         self.ness2_list = arcade.SpriteList()
         self.ness2_list.append(self.ness2)
 
+        self.fidgets = [Fidget(self.sor, "sor"), Fidget(self.ness1, "ness"), Fidget(self.ness2, "ness")]
+
         # Свет: луна и окно магазина
         self.lighting.lights = [Light(self.shop.center_x, self.shop.bottom - 20, radius=420,
                                       color=(1.0, 0.86, 0.6))]
@@ -138,6 +141,8 @@ class CityView(WorldView):
             return
 
         self.auto_save(delta_time)
+        for fidget in self.fidgets:
+            fidget.update(delta_time)
 
         self.alien.change_x = 0
         if self.left_pressed and not self.right_pressed:

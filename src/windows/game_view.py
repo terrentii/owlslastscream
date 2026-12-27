@@ -1,5 +1,6 @@
 import arcade
 from src.forest import Forest
+from src.idle import Fidget
 from src.lamps import make_lamps, positions
 from src.light import Light
 from src.pixel import WORLD_SCALE
@@ -83,10 +84,16 @@ class GameView(WorldView):
         self.npc_list.append(self.ness)
 
         # Настройка пришельца sor
-        self.sor = arcade.Sprite('resources/persons/alien_sor/alien_sor_not_animated.png', scale=WORLD_SCALE)
+        self.sor = arcade.Sprite('resources/persons/alien_sor/sor_light.png', scale=WORLD_SCALE)
         self.sor.center_x = settings.width // 2 - 150
         self.sor.center_y = settings.height // 4 + 500
         self.npc_list.append(self.sor)
+
+        # Урк, охрана: стоит у корабля
+        self.urk = arcade.Sprite('resources/persons/alien_urk/small/suit_idle0.png', scale=WORLD_SCALE)
+        self.urk.position = 339, 150
+        self.npc_list.append(self.urk)
+        self.fidgets = [Fidget(self.urk, "urk"), Fidget(self.sor, "sor"), Fidget(self.ness, "ness")]
 
         # Фонарики
         keep_clear = [(0, 0), (-240, 0), (240, 0), self.ness.position, self.sor.position, (settings.width // 2, settings.height // 2)]
@@ -94,7 +101,7 @@ class GameView(WorldView):
         # Знак у выхода в город и лес вокруг
         self.sign = arcade.Sprite('resources/pixel/sign.png', scale=WORLD_SCALE)
         self.sign.center_x, self.sign.center_y = 5190, 480
-        keep = [(0, 0, 500), (*self.ness.position, 300), (*self.sor.position, 300),
+        keep = [(0, 0, 500), (*self.ness.position, 300), (*self.sor.position, 300), (*self.urk.position, 300),
                 (settings.width // 2, settings.height // 2, 300),
                 *((lamp.center_x, lamp.bottom, 220) for lamp in self.torch_list)]
         self.forest = Forest(keep)
@@ -128,9 +135,9 @@ class GameView(WorldView):
         (left, bottom), (width, height) = self._frame()
         right, top = left + width * WORLD_SCALE, bottom + height * WORLD_SCALE
         trees = self.forest.visible(left, bottom, right, top)
-        self.draw_night(self.ness, self.sor, *(tree for tree in trees if tree.shadow))
+        self.draw_night(self.ness, self.sor, self.urk, *(tree for tree in trees if tree.shadow))
         # всё стоящее по порядку от дальнего к ближнему; кто ниже героя, тот перед ним
-        things = [t for t in (self.spaceship, self.ness, self.sor, self.sign, *self.torch_list)
+        things = [t for t in (self.spaceship, self.ness, self.sor, self.urk, self.sign, *self.torch_list)
                   if left - 500 < t.center_x < right + 500 and bottom - 500 < t.center_y < top + 500]
         things = sorted(trees + things, key=lambda t: -t.bottom)
         feet = self.alien.bottom
@@ -163,6 +170,8 @@ class GameView(WorldView):
             self.alien.change_y = -settings.PLAYER_SPEED
 
         # Обновление позиций
+        for fidget in self.fidgets:
+            fidget.update(delta_time)
         start_x, start_y = self.alien.position
         self.alien_list.update()
         self.alien.update_animation(delta_time)
@@ -203,6 +212,10 @@ class GameView(WorldView):
 
         # коллизия с Ness
         if arcade.check_for_collision(self.alien, self.ness):
+            self.alien.center_x -= self.alien.change_x
+            self.alien.center_y -= self.alien.change_y
+
+        if arcade.check_for_collision(self.alien, self.urk):
             self.alien.center_x -= self.alien.change_x
             self.alien.center_y -= self.alien.change_y
 

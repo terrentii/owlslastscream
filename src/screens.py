@@ -5,6 +5,7 @@ import math
 import arcade
 
 from src import config
+from src.earth import Earth
 from src.pixel import big_text, draw_texture
 from src.ui import ACCENT, PANEL, TEXT, EDGE, Item, Menu, pixel_panel, pixel_text
 
@@ -12,7 +13,10 @@ TITLE = "OWL'S LAST SCREAM"
 
 
 class Screen(arcade.View):
-    """Общее для экранов: фон 1:1 на холсте, снег, затемнение при появлении."""
+    """Общее для экранов: фон по ходу сюжета, снег, затемнение при появлении.
+
+    До пролога за меню вращается Земля, после крушения — поляна с кораблём и командой.
+    """
 
     dim = 0  # насколько приглушить картинку, 0..255
     art_path = "resources/UI/title.png"
@@ -21,6 +25,18 @@ class Screen(arcade.View):
         super().__init__()
         self.art = arcade.load_texture(self.art_path)
         self.fade = 1.0
+        self.space = arcade.load_texture("resources/cutscene/space.png")
+        self.earth = None
+        self.spin = 0.0
+
+    def in_space(self):
+        # ponytail: две стадии по флагу пролога; новые стадии — вместе с сохранением сюжета
+        return self.art_path == Screen.art_path and not self.window.cfg["cutscene_seen"]
+
+    def backdrop(self, art, w, h):
+        # без растяжения: центр по ширине, низ картинки внизу экрана
+        arcade.draw_texture_rect(art, arcade.LBWH((w - art.width) // 2, 0, art.width, art.height),
+                                 pixelated=True)
 
     def on_show_view(self):
         self.fade = 1.0
@@ -44,13 +60,20 @@ class Screen(arcade.View):
         canvas = self.window.pixels
         with canvas.frame():
             w, h = canvas.width, canvas.height
-            # без растяжения: центр по ширине, низ картинки внизу экрана
-            arcade.draw_texture_rect(
-                self.art, arcade.LBWH((w - self.art.width) // 2, 0,
-                                      self.art.width, self.art.height), pixelated=True)
+            space = self.in_space()
+            if space:
+                self.backdrop(self.space, w, h)
+                self.earth = self.earth or Earth(self.window.ctx)
+                spin = self.spin  # горизонт планеты под кнопками меню
+                canvas.custom(lambda f: self.earth.draw((w / 2 * f, -52 * f), 108, f, spin,
+                                                        drift=spin * 0.25))
+                canvas.overlay()
+            else:
+                self.backdrop(self.art, w, h)
             if self.dim:
                 arcade.draw_lbwh_rectangle_filled(0, 0, w, h, (4, 8, 18, self.dim))
-            self.window.snow.draw()
+            if not space:  # в космосе снега нет
+                self.window.snow.draw()
             self.draw_content(w, h)
             if self.fade > 0:
                 arcade.draw_lbwh_rectangle_filled(0, 0, w, h, (0, 0, 0, int(255 * self.fade)))
@@ -61,6 +84,7 @@ class Screen(arcade.View):
 
     def on_update(self, delta_time):
         self.fade = max(0.0, self.fade - delta_time * 2)
+        self.spin += delta_time * 0.06
         self.window.snow.update(delta_time)
 
     def draw_title(self, w, h):

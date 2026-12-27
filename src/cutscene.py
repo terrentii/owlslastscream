@@ -1,17 +1,19 @@
-"""Пролог: полёт, удар о ёлку и вышку, падение на поляну. Без слов, пропускается."""
+"""Пролог: рассказ над Землёй, полёт, удар о ёлку и вышку, падение на поляну. Пропускается."""
 import math
 import random
 
 import arcade
 from PIL import Image, ImageChops
 
-from src import config
+from src import config, prologue
+from src.earth import Earth
 from src.light import DoorLight
-from src.pixel import draw_texture
+from src.pixel import ROWS, Canvas, draw_texture
 from src.ship3d import render
-from src.ui import TEXT, pixel_text
+from src.ui import ACCENT, EDGE, PANEL, TEXT, pixel_panel, pixel_text
 
 ART = "resources/cutscene/"
+VOICE = "resources/audio/prologue/"
 FADE = 0.6
 
 
@@ -31,15 +33,94 @@ TOUCH, STOP = 1.5, 3.8  # касание снега и остановка в п�
 GROUND = 56  # высота центра лежащего корабля
 SHIP = 104  # длина корабля в кадре посадки
 OPEN = 5.0  # когда начинает открываться люк
-CREW = ["persons/alien_in_spacesuit/steady_alien_spacesuit_right-export1", "persons/alien_ness/ness_small",
-        "persons/alien_sor/alien_sor_not_animated", "persons/steady_alien_spacesuit_right-export"]
+CREW = ["persons/alien_in_spacesuit/light/run1", "persons/alien_ness/ness_small",
+        "persons/alien_sor/sor_light", "persons/alien_urk/small/suit_idle0"]
+
+
+class Subtitles:
+    """Строчка, печатающаяся по буквам, на панели в стиле интерфейса."""
+
+    WIDTH = 228
+
+    FINE = 3  # во столько раз холст букв мельче: жирный утолщается на треть пикселя шрифта
+
+    def __init__(self):
+        self.cache = {}
+        self.ink = []  # что написать на холсте букв: (строка, x, y, жирная)
+
+    def text(self, string, color, scale=1):
+        key = string, color, scale
+        if key not in self.cache:
+            self.cache[key] = pixel_text(string, 0, 0, color, anchor_x="left")
+            self.cache[key].font_size *= scale
+        return self.cache[key]
+
+    def width(self, string, bold):
+        # пробел в конце pyglet не считает: меряем вместе с точкой
+        wide = self.text(string + ".", TEXT).content_width - self.text(".", TEXT).content_width
+        return wide + (1 / self.FINE if bold else 0)
+
+    def layout(self, letters, width):
+        """Делит буквы на строки по словам: [[(слово, жирное, подчёркнутое, x, номер буквы)]]."""
+        rows, row, x, start = [], [], 0, 0
+        for end in range(1, len(letters) + 1):
+            if end < len(letters) and letters[end - 1][0] != " " and letters[end][1:] == letters[start][1:]:
+                continue
+            word = "".join(char for char, _, _ in letters[start:end])
+            _, bold, under = letters[start]
+            wide = self.width(word, bold)
+            if x + wide > width and row:
+                rows.append(row)
+                row, x = [], 0
+            row.append((word, bold, under, x, start))
+            x, start = x + wide, end
+        return rows + [row]
+
+    def flush(self):
+        """Пишет всё накопленное; вызывается на холсте букв."""
+        for string, x, y, bold in self.ink:
+            text = self.text(string, ACCENT if bold else TEXT, self.FINE)
+            for shift in range(2 if bold else 1):
+                text.position = round(x * self.FINE) + shift, round(y * self.FINE)
+                text.draw()
+        self.ink.clear()
+
+    def hint(self, top):
+        """Окошко в левом верхнем углу: что значат жирные слова."""
+        rows = self.layout(prologue.runs(prologue.HINT), 80)
+        height = 10 + 11 * len(rows)
+        pixel_panel(48, top - 4 - height // 2, 90, height, PANEL, EDGE, cut=4)
+        for n, row in enumerate(rows):
+            for word, bold, _, x, _ in row:
+                self.ink.append((word, 9 + x, top - 14 - 11 * n, bold))
+
+    def draw(self, line, who, time, w):
+        letters = prologue.runs(line)
+        shown = sum(1 for when in prologue.timings(line)[0] if when <= time)
+        width = min(w - 8, self.WIDTH)
+        rows = self.layout(letters, width - 16)
+        height = 10 + 10 * max(2, len(rows))
+        left, top = round(w / 2 - width / 2), height + 4
+        pixel_panel(w // 2, 4 + height // 2, width, height, PANEL, EDGE, cut=4)
+        if who == prologue.COMPUTER:  # подпись вкладкой над панелью
+            pixel_panel(left + 34, top + 4, 62, 11, PANEL, EDGE)
+            self.ink.append(("компьютер", left + 12, top + 4, True))
+        for n, row in enumerate(rows):
+            y = top - 10 - 10 * n
+            for word, bold, under, x, start in row:
+                part = word[:max(0, shown - start)]
+                if not part:
+                    continue
+                self.ink.append((part, left + 8 + x, y, bold))
+                if under:
+                    arcade.draw_lbwh_rectangle_filled(left + 8 + x, y - 6, self.width(part, bold), 1, ACCENT)
 
 
 class Cutscene(arcade.View):
     def __init__(self):
         super().__init__()
         self.art = {name: arcade.load_texture(f"{ART}{name}.png") for name in
-                    ("space", "moon", "earth", "cloud0", "cloud1", "cloud2", "night", "tower",
+                    ("space", "moon", "cloud0", "cloud1", "cloud2", "night", "tower",
                      "spruce", "clearing")}
         self.light = DoorLight(self.window.ctx)
         tree = self.art["spruce"]  # режется на полоски, чтобы качаться без поворота пикселей
@@ -53,11 +134,26 @@ class Cutscene(arcade.View):
             pose = self.tower_pose(n / 60, 300, 400)
             self.frame(pose["yaw"], pose["pitch"], pose["roll"], pose["length"])
         self.doorway, self.door = self.open_hatch()  # кадры и рамка люка
-        # (длительность, кадр, насколько густ снег относительно настройки игрока)
-        self.shots = [(5.0, self.shot_space, 0), (6.5, self.shot_moon, 0),
-                      (5.0, self.shot_clouds, 1.2), (5.0, self.shot_forest, 1.6),
-                      (3.0, self.shot_spruce, 1.6), (4.0, self.shot_tower, 1.6),
-                      (11.0, self.shot_crash, 1.0)]
+        self.earth = Earth(self.window.ctx)
+        self.subtitles = Subtitles()
+        # свой холст: пиксель в полтора раза крупнее игрового, иначе текст читается плохо
+        self.panel_canvas = Canvas(self.window, rows=ROWS * 2 // 3)
+        self.letter_canvas = Canvas(self.window, rows=ROWS * 2 // 3 * Subtitles.FINE)
+        self.sounds = {name: arcade.load_sound(f"{VOICE}{name}.wav") for name in
+                       ["alarm", "hum", "spruce", "tower", "land", "hatch", *(f"{shot}_{n}" for shot, (_, lines) in prologue.SCRIPT.items()
+                                   for n in range(len(lines)))]}
+        self.playing = []  # голос и эффекты: замолкают при пропуске
+        self.hum = None  # гул полёта
+        # (имя, наименьшая длительность, кадр, насколько густ снег относительно настройки игрока)
+        shots = [("earth", 4.0, self.shot_earth, 0), ("space", 5.0, self.shot_space, 0),
+                 ("moon", 6.5, self.shot_moon, 0), ("clouds", 5.0, self.shot_clouds, 1.2),
+                 ("forest", 5.0, self.shot_forest, 1.6), ("spruce", 3.0, self.shot_spruce, 1.6),
+                 ("tower", 4.0, self.shot_tower, 1.6), ("crash", 11.0, self.shot_crash, 1.0)]
+        # кадр длится не меньше, чем рассказ в нём
+        self.lines = [prologue.schedule(shot[0]) for shot in shots]
+        self.names = [shot[0] for shot in shots]
+        self.shots = [(max(length, lines[-1][1] if lines else 0), draw, snow)
+                      for (_, length, draw, snow), lines in zip(shots, self.lines)]
 
     # ---------- общее ----------
     def on_show_view(self):
@@ -65,8 +161,11 @@ class Cutscene(arcade.View):
         self.window.snow.last_camera = None
         self.refit()
         self.start_shot()
+        self.window.fade_music(1 / 3, 1.5)  # музыка тише, чтобы было слышно речь
 
     def on_hide_view(self):
+        self.silence()
+        self.window.fade_music(1.0, 5.0)
         self.window.snow.set_amount(config.SNOW_LEVELS[self.window.cfg["snow"]][1])
 
     def on_resize(self, width, height):
@@ -76,6 +175,27 @@ class Cutscene(arcade.View):
     def refit(self):
         self.window.pixels.fit()
         self.window.snow.resize(*self.window.pixels.size)
+
+    def play(self, name, loud=1.0, loop=False):
+        volume = self.window.cfg["volume"] / 10 * loud
+        if not volume:
+            return None
+        player = self.sounds[name].play(volume=volume, loop=loop)
+        self.playing = [*self.playing[-5:], player]
+        return player
+
+    def silence(self):
+        for player in [*self.playing, self.hum]:
+            if player:
+                player.pause()
+        self.playing, self.hum = [], None
+
+    def engine(self, pitch):
+        """Гул корабля: после ударов садится, на снегу смолкает."""
+        if not self.hum:
+            self.hum = self.play("hum", loud=0.6, loop=True)
+        if self.hum:
+            self.hum.pitch = pitch
 
     def start_shot(self):
         self.time, self.particles, self.fired = 0.0, [], set()
@@ -98,7 +218,22 @@ class Cutscene(arcade.View):
         dt = min(delta_time, 0.05)
         self.time += dt
         # во время полёта в буран снег гонит быстрее обычного
-        self.window.snow.update(dt * (2.5 if self.index >= 2 else 1))
+        self.window.snow.update(dt * (2.5 if self.shots[self.index][2] else 1))
+        for n, (start, _, _, _) in enumerate(self.lines[self.index]):
+            if self.once(f"line{n}", start):
+                self.play(f"{self.names[self.index]}_{n}")
+        name = self.names[self.index]
+        if name in ("space", "moon", "clouds", "forest"):
+            self.engine(1.0 + 0.04 * math.sin(self.time * 1.3))
+        elif name in ("spruce", "tower"):
+            hit = self.time > (HIT_SPRUCE if name == "spruce" else HIT_TOWER)
+            self.engine({"spruce": (1.0, 0.85), "tower": (0.85, 0.65)}[name][hit])
+        elif name == "crash":
+            if self.time < TOUCH:
+                self.engine(0.65 - 0.15 * self.time / TOUCH)
+            elif self.hum:
+                self.hum.pause()
+                self.hum = None
         for p in self.particles:
             p[0] += p[2] * dt
             p[1] += p[3] * dt
@@ -120,18 +255,33 @@ class Cutscene(arcade.View):
             shot(self.time, w, h)
             if canvas.sprites:  # затемнение и подписи должны лечь поверх подвижных спрайтов
                 canvas.overlay()
+            name = self.names[self.index]
             fade = max(1 - self.time / FADE, 1 - (duration - self.time) / FADE, 0)
             # удар переходит в следующий кадр встык, без затемнения
-            if self.index in (3, 4) and self.time > duration - FADE:
+            if name in ("forest", "spruce") and self.time > duration - FADE:
                 fade = 0
-            if self.index in (4, 5) and self.time < FADE:
+            if name in ("spruce", "tower") and self.time < FADE:
                 fade = 0
             if fade:
                 arcade.draw_lbwh_rectangle_filled(0, 0, w, h, (0, 0, 0, int(255 * min(1, fade))))
-            if self.index < 2:
-                pixel_text("Enter — пропустить", w - 6, 9, (*TEXT[:3], 120),
-                           anchor_x="right").draw()
+            canvas.layer("ui")
+            if name in ("earth", "space"):
+                pixel_text("Enter — пропустить", w - 6, h - 8, (*TEXT[:3], 120), anchor_x="right").draw()
             self.window.draw_fps()
+        self.draw_text()
+
+    def draw_text(self):
+        name, lines = self.names[self.index], self.lines[self.index]
+        with self.panel_canvas.transparent():
+            width, height = self.panel_canvas.size
+            for start, end, who, text in lines:
+                if start <= self.time < end:
+                    self.subtitles.draw(text, who, self.time - start, width)
+            # подсказка появляется с первой фразой, где есть жирное слово
+            if name == "earth" and 0 <= self.time - lines[1][0] < prologue.HINT_TIME:
+                self.subtitles.hint(height)
+        with self.letter_canvas.transparent():
+            self.subtitles.flush()
 
     def once(self, name, when):
         if self.time >= when and name not in self.fired:
@@ -203,25 +353,39 @@ class Cutscene(arcade.View):
         return random.uniform(-1, 1) * power * k, random.uniform(-1, 1) * power * k
 
     # ---------- кадры ----------
+    def globe(self, x, y, radius, spin):
+        """Земля с центром в (x, y) холста, едет и растёт плавно."""
+        drift = spin * 0.25
+        self.window.pixels.custom(lambda f: self.earth.draw((x * f, y * f), radius, f, spin, drift=drift))
+
+    def shot_earth(self, t, w, h):
+        k = t / self.shots[0][0]
+        self.backdrop("space", w, h, dx=30 - 30 * k, moving=True)
+        # поворачивается так, что к концу видна Африка, как на снимке «Аполлона»
+        self.globe(w / 2, h * 0.65, 58, math.radians(lerp(-55, 30, k)))
+
     def shot_space(self, t, w, h):
-        self.backdrop("space", w, h, dx=-t * 5, moving=True)
+        k = t / self.shots[self.index][0]
+        self.backdrop("space", w, h, dx=-30 * k, moving=True)
         # подходит к зрителю боком и покачивается, показывая то брюхо, то спину
-        self.ship(lerp(-30, w * 0.62, t / 5), h * 0.46 + 3 * math.sin(t * 2),
-                  yaw=lerp(-35, 10, ease(t / 5)), roll=22 * math.sin(t * 1.5))
+        self.ship(lerp(-30, w * 0.62, k), h * 0.56 + 3 * math.sin(t * 2),
+                  yaw=lerp(-35, 10, ease(k)), roll=22 * math.sin(t * 1.5))
 
     def shot_moon(self, t, w, h):
-        self.backdrop("space", w, h, dx=-25 - t * 5, moving=True)
-        k = t / 6.5
-        self.sprite(self.art["earth"], w / 2 + lerp(120, 40, k), h * lerp(0.6, 0.45, k))
-        self.sprite(self.art["moon"], lerp(w / 2 + 20, -60, k), h * 0.45 - t * 3)
-        turn = ease((t - 1.6) / 3.0)  # «бочка» на фоне Луны
-        self.ship(lerp(w * 0.16, w / 2 + 30, k), h * 0.36 + 26 * math.sin(k * math.pi),
+        k = t / self.shots[self.index][0]
+        self.backdrop("space", w, h, dx=-30 - 40 * k, moving=True)
+        self.globe(w / 2 + lerp(120, 40, k), h * lerp(0.66, 0.55, k), 24 + 46 * k ** 1.4,
+                   math.radians(30 + 8 * k))
+        self.sprite(self.art["moon"], lerp(w / 2 + 20, -60, k), h * 0.56 - 22 * k)
+        turn = ease((t - 0.25 * self.shots[self.index][0]) / 3.0)  # «бочка» на фоне Луны
+        self.ship(lerp(w * 0.16, w / 2 + 30, k), h * 0.46 + 26 * math.sin(k * math.pi),
                   yaw=30 * math.sin(k * math.tau), pitch=lerp(14, -6, k), roll=360 * turn)
 
     def shot_clouds(self, t, w, h):
         for n in range(20):  # небо светлеет к горизонту
             color = (10 + n * 2, 18 + n * 3, 40 + n * 4)
             arcade.draw_lbwh_rectangle_filled(0, h - (n + 1) * h / 20, w, h / 20 + 1, color)
+        k = t / self.shots[self.index][0]
         clouds = [((i * 47 + t * (40 + 25 * (i % 3))) % (h + 80) - 40,
                    (i * 137) % (w + 100) - 50 - t * 10, i % 3) for i in range(10)]
         for y, x, kind in clouds:
@@ -229,8 +393,8 @@ class Cutscene(arcade.View):
                 self.sprite(self.art[f"cloud{kind}"], x, y)
         dx, dy = self.shake(t, 1.5, 6, 2)
         rough = ease((t - 1.5) / 1.5)  # буран подхватывает корабль
-        self.ship(w / 2 + lerp(-40, 30, t / 5) + dx, h * lerp(0.62, 0.4, t / 5) + dy,
-                  yaw=20 * math.sin(t * 1.7) * rough, pitch=lerp(-8, -28, t / 5),
+        self.ship(w / 2 + lerp(-40, 30, k) + dx, h * lerp(0.66, 0.46, k) + dy,
+                  yaw=20 * math.sin(t * 1.7) * rough, pitch=lerp(-8, -28, k),
                   roll=55 * math.sin(t * 2.6) * rough, flame=random.random() > 0.3 or t < 2)
         for y, x, kind in clouds:
             if kind == 2:  # ближние облака перед кораблём
@@ -281,6 +445,8 @@ class Cutscene(arcade.View):
         swing = 9 * math.sin(after * 11) * max(0, 1 - after / 2) if after else 0
         self.scene_forest(t, w, h, sx=sx, sy=sy, swing=swing)
         if self.once("hit", HIT_SPRUCE):
+            self.play("spruce")
+            self.play("alarm", loud=0.7)
             self.burst(spruce_x, top, 60, (230, 240, 250), 55)
         if t < HIT_SPRUCE:
             k = t / HIT_SPRUCE
@@ -319,6 +485,8 @@ class Cutscene(arcade.View):
         self.scene_forest(t, w, h, lamp=lamp, sx=ix, sy=iy)
         self.window.pixels.shift(ix - sx, iy - sy)
         if self.once("hit", HIT_TOWER):
+            self.play("tower")
+            self.play("alarm", loud=0.7)
             self.burst(tower_x - 4, 142, 45, (255, 220, 120), 100, life=1.1)
             self.burst(tower_x - 4, 142, 18, (190, 70, 70), 55, size=3, gravity=110)
         pose = self.tower_pose(t, tower_x, w)
@@ -381,7 +549,10 @@ class Cutscene(arcade.View):
         if t >= TOUCH:  # борозда тянется за кораблём
             arcade.draw_polygon_filled([(start - 40, 46), (start - 40, 41), (x + sx, 30 + sy),
                                         (x + sx, 46 + sy)], (62, 84, 116))
+        if self.once("hatch", OPEN):
+            self.play("hatch")
         if self.once("land", TOUCH):
+            self.play("land")
             self.burst(start + 14, 38, 80, (232, 242, 252), 90, life=1.3, size=3)
         if TOUCH <= t < STOP - 0.3:  # снег веером из-под носа
             self.burst(x + 36, 38, 7, (232, 242, 252), 70, life=0.9, gravity=120)

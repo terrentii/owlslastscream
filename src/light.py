@@ -65,9 +65,18 @@ class DoorLight:
         self.ctx.blend_func = self.ctx.BLEND_DEFAULT
 
 
-MAX_LIGHTS, MAX_CASTERS = 16, 40
+MAX_LIGHTS, MAX_CASTERS = 24, 40
 ATLAS = 1024
 SQUASH = 1.35  # круг света на земле сплюснут: смотрим сверху под углом
+
+
+def snap(value):
+    """К пиксельной сетке, половинки всегда вверх.
+
+    Не `round()`: тот округляет половинки к чётному, и спрайт нечётной ширины при каждом
+    сдвиге камеры на пиксель прыгал относительно земли.
+    """
+    return math.floor(value + 0.5 + 1e-4)
 
 
 class Light(NamedTuple):
@@ -77,13 +86,20 @@ class Light(NamedTuple):
     height: float = 0.0    # высота самого огонька
     radius: float = 270.0
     color: tuple = (0.62, 0.86, 1.0)  # во что свет красит то, что освещает
+    strength: float = 1.0  # < 1: лампочка — лишь пятнышко вокруг себя, радиусом radius, без теней
+
+
+# лампочки на скафандрах: цвет пикселя в спрайте -> цвет света
+LAMPS = {(255, 239, 25): (1.0, 0.86, 0.42), (251, 255, 0): (1.0, 0.86, 0.42),
+         (240, 255, 53): (1.0, 0.86, 0.42), (255, 0, 0): (1.0, 0.32, 0.28)}
+LAMP_RADIUS, LAMP_STRENGTH = 7 * WORLD_SCALE, 0.6   # 7 пикселей холста вокруг лампочки
 
 
 COMMON = """#version 330
 const float SQUASH = 1.35;
 uniform sampler2D atlas;
-uniform vec4 lights[16];    // x, y на земле, высота огонька, радиус (пиксели холста)
-uniform vec3 colors[16];
+uniform vec4 lights[24];    // x, y на земле, высота огонька, радиус (пиксели холста)
+uniform vec4 colors[24];    // цвет и сила
 uniform int light_count;
 out vec4 color;
 
@@ -94,6 +110,12 @@ float bayer(ivec2 p) {
 
 float falloff(vec2 p, vec4 light) {
     return min(1.0, max(0.0, 1.0 - length((p - light.xy) * vec2(1.0, SQUASH)) / light.w) * 1.4);
+}
+
+// пятнышко лампочки: ступенями, вокруг самого огонька
+vec3 lamp(vec2 p, int i, float dither) {
+    float g = max(0.0, 1.0 - distance(p, lights[i].xy + vec2(0.0, lights[i].z)) / lights[i].w);
+    return colors[i].rgb * colors[i].a * floor(g * 3.0 + dither) / 3.0;
 }
 
 bool solid(vec2 slot, vec2 size, vec2 q) {
@@ -110,6 +132,7 @@ uniform vec4 rects[40];     // силуэты: левый край, основа
 uniform vec3 slots[40];     // место в атласе и тип: 0 стоит, 1 лежит объёмом
 uniform int caster_count;
 uniform int glow_pass;
+uniform ivec2 anchor;       // сдвиг узора: где в мире левый нижний угол холста
 
 // тень силуэта j: dir - направление от света, k - длина тени в долях высоты
 float shade(int j, vec2 p, vec2 dir, float k) {
@@ -130,13 +153,17 @@ float shade(int j, vec2 p, vec2 dir, float k) {
 
 void main() {
     vec2 p = floor(gl_FragCoord.xy) + 0.5;
-    float dither = bayer(ivec2(gl_FragCoord.xy));
+    float dither = bayer(ivec2(gl_FragCoord.xy) + anchor);
     if (glow_pass == 1) {  // свечение вокруг самих огоньков, цветом огонька
         vec3 glow = vec3(0.0);
         for (int i = 0; i < light_count; i++) {
             if (lights[i].z <= 0.0) continue;  // свет без видимого огонька
+            if (colors[i].a < 1.0) {
+                glow = max(glow, lamp(p, i, dither) * 0.7);
+                continue;
+            }
             float g = max(0.0, 1.0 - length(p - lights[i].xy - vec2(0.0, lights[i].z)) / 12.0);
-            glow = max(glow, (colors[i] - vec3(0.45, 0.3, 0.2)) * floor(g * g * 4.0 + dither) / 4.0);
+            glow = max(glow, max(colors[i].rgb - vec3(0.45, 0.3, 0.2), 0.0) * floor(g * g * 4.0 + dither) / 4.0);
         }
         color = vec4(glow * 0.7, 1.0);
         return;
@@ -146,6 +173,7 @@ void main() {
     for (int j = 0; j < caster_count; j++)
         moon = max(moon, shade(j, p, normalize(MOON), 0.7));
     for (int i = 0; i < light_count; i++) {
+        if (colors[i].a < 1.0) continue;  // лампочки землю не освещают, только пятнышко выше
         float f = falloff(p, lights[i]);
         for (int j = 0; j < caster_count && f > 0.0; j++) {
             vec2 away = vec2(rects[j].x + rects[j].z * 0.5, rects[j].y) - lights[i].xy;
@@ -154,7 +182,7 @@ void main() {
             f *= 1.0 - 0.85 * shade(j, p, away / dist, clamp(dist / 60.0, 0.35, 1.2));
         }
         lit = 1.0 - (1.0 - lit) * (1.0 - f);
-        tint += colors[i] * f;
+        tint += colors[i].rgb * f;
         total += f;
     }
     float level = floor(lit * 6.0 + dither) / 6.0;
@@ -174,12 +202,14 @@ void main() {
     if (!solid(slot, rect.zw, q)) discard;
     if (slot_fade.z > 0.5 && hole.z > 0.0) {  // окно вокруг героя решетом: его видно, ёлка на месте
         float d = length((gl_FragCoord.xy - hole.xy) * vec2(1.25, 0.9));
-        if (bayer(ivec2(gl_FragCoord.xy)) < 0.8 * (1.0 - smoothstep(hole.z * 0.6, hole.z, d))) discard;
+        if (bayer(ivec2(q)) < 0.8 * (1.0 - smoothstep(hole.z * 0.6, hole.z, d))) discard;
     }
     vec3 albedo = texelFetch(atlas, ivec2(slot + floor(q)), 0).rgb;
     // огни и стекло сопла светятся сами
     if (distance(albedo, vec3(0.91, 0.84, 0.24)) < 0.03 || distance(albedo, vec3(1.0, 0.99, 0.59)) < 0.03
-            || distance(albedo, vec3(0.51, 0.92, 0.78)) < 0.03 || distance(albedo, vec3(0.98, 1.0, 0.0)) < 0.03) {
+            || distance(albedo, vec3(0.51, 0.92, 0.78)) < 0.03 || distance(albedo, vec3(0.98, 1.0, 0.0)) < 0.03
+            || distance(albedo, vec3(1.0, 0.94, 0.1)) < 0.03 || distance(albedo, vec3(0.94, 1.0, 0.21)) < 0.03
+            || distance(albedo, vec3(1.0, 0.0, 0.0)) < 0.03) {
         color = vec4(albedo, 1.0);
         return;
     }
@@ -187,23 +217,27 @@ void main() {
     vec2 feet = vec2(rect.x + rect.z * 0.5, rect.y);
     vec2 normal = (p - rect.xy - rect.zw * 0.5) / (rect.zw * 0.5);  // фигура считается выпуклой
     float lit = 0.0, total = 0.0, rim = 0.0;
-    vec3 tint = vec3(0.0);
+    vec3 tint = vec3(0.0), halo = vec3(0.0);
+    float dither = bayer(ivec2(q));
     for (int i = 0; i < light_count; i++) {
+        if (colors[i].a < 1.0) {
+            halo = max(halo, lamp(p, i, dither));
+            continue;
+        }
         float f = falloff(feet, lights[i]);
         if (f <= 0.0) continue;
         vec2 to = normalize(lights[i].xy + vec2(0.0, lights[i].z) - p + vec2(0.001));
         lit = max(lit, f * clamp(0.95 + 0.75 * dot(normal, to), 0.0, 1.5));  // сторона к лампе светлее
         if (!solid(slot, rect.zw, q + floor(to * 1.5 + 0.5))) rim = max(rim, f);  // контровой край
-        tint += colors[i] * f;
+        tint += colors[i].rgb * f;
         total += f;
     }
     tint = total > 0.0 ? tint / total : vec3(1.0);
-    float dither = bayer(ivec2(gl_FragCoord.xy));
     float level = floor(lit * 3.0 + 0.5 + (dither - 0.5) * 0.5) / 3.0;  // ровные тона
     vec3 result = albedo * mix(vec3(0.42, 0.48, 0.68), tint * 1.35, level);
     result += tint * floor(rim * 3.0 + 0.5) / 3.0 * 0.5;
     if (!solid(slot, rect.zw, q + vec2(-1.0, 1.0))) result += vec3(0.08, 0.12, 0.22);  // луна слева сверху
-    color = vec4(result, 1.0);
+    color = vec4(result + halo * 0.45, 1.0);
 }
 """
 
@@ -219,6 +253,7 @@ class Lighting:
     def __init__(self, ctx):
         self.ctx = ctx
         self.lights, self.casters, self.solids = [], [], []
+        self.glows, self.lamps = [], {}  # огоньки на фигурах в этом кадре и где они на кадрах спрайтов
         self.atlas = ctx.texture((ATLAS, ATLAS), components=4, filter=(ctx.NEAREST, ctx.NEAREST))
         self.slots, self.shelf = {}, [0, 0, 0]  # x, y и высота текущей полки атласа
         self.quad = geometry.quad_2d_fs()
@@ -257,6 +292,12 @@ class Lighting:
                 image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
             image.putalpha(image.getchannel("A").point(lambda a: 255 if a > 200 else 0))
             box = image.getbbox()
+            pixels = enumerate(image.getdata())
+            found = next((i for i, (r, g, b, a) in pixels if a and (r, g, b) in LAMPS), None)
+            if found is not None:  # сдвиг от центра по x, основание по y, высота над основанием
+                y_lamp, x_lamp = divmod(found, image.width)
+                self.lamps[key] = (x_lamp + 0.5 - image.width / 2, image.height / 2 - box[3],
+                                   box[3] - y_lamp - 0.5, LAMPS[image.getpixel((x_lamp, y_lamp))[:3]])
             part = image.crop(box).transpose(Image.Transpose.FLIP_TOP_BOTTOM)  # в GL ось y вверх
             x, y, tall = self.shelf
             if x + part.width > ATLAS:
@@ -266,20 +307,30 @@ class Lighting:
             self.slots[key] = ((x, y), part.size, (box[0] - image.width / 2, image.height / 2 - box[3]))
         return self.slots[key]
 
+    def lamp(self, sprite):
+        """Слабый свет от лампочки на фигуре или None."""
+        self.silhouette(sprite)
+        texture = sprite.texture
+        found = self.lamps.get((texture.image_data.hash, texture._vertex_order[0] == 1))
+        if found:
+            dx, dy, height, color = found
+            return Light(sprite.center_x + dx * WORLD_SCALE, sprite.center_y + dy * WORLD_SCALE,
+                         height * WORLD_SCALE, LAMP_RADIUS, color, LAMP_STRENGTH)
+
     def _place(self, sprite, origin):
         slot, size, (dx, dy) = self.silhouette(sprite)
-        left = round((sprite.center_x - origin[0]) / WORLD_SCALE + dx)
-        bottom = round((sprite.center_y - origin[1]) / WORLD_SCALE + dy)
+        left = snap((sprite.center_x - origin[0]) / WORLD_SCALE + dx)
+        bottom = snap((sprite.center_y - origin[1]) / WORLD_SCALE + dy)
         return slot, (left, bottom, *size)
 
     def _set_lights(self, program, origin, size):
         s = WORLD_SCALE
         middle = origin[0] + size[0] * s / 2, origin[1] + size[1] * s / 2
-        lights = sorted(self.lights, key=lambda l: math.dist((l.x, l.y), middle) - l.radius)[:MAX_LIGHTS]
+        lights = sorted([*self.lights, *self.glows], key=lambda l: math.dist((l.x, l.y), middle) - l.radius)[:MAX_LIGHTS]
         program["light_count"] = len(lights)
         program["lights"] = _flat([((l.x - origin[0]) / s, (l.y - origin[1]) / s, l.height / s, l.radius / s)
                                    for l in lights], MAX_LIGHTS, 4)
-        program["colors"] = _flat([l.color for l in lights], MAX_LIGHTS, 3)
+        program["colors"] = _flat([(*l.color, l.strength) for l in lights], MAX_LIGHTS, 4)
 
     def ground(self, origin, size, figures=()):
         """Кладёт ночь и тени на то, что уже нарисовано. origin: мировая точка левого нижнего угла холста."""
@@ -288,10 +339,12 @@ class Lighting:
                          key=lambda c: math.dist(c.position, middle))[:MAX_CASTERS]
         placed = [(self._place(c, origin), c in self.solids) for c in casters]
         program = self.ground_program
+        self.glows = [light for light in map(self.lamp, figures) if light]
         program["caster_count"] = len(placed)
         program["rects"] = _flat([rect for (_, rect), _ in placed], MAX_CASTERS, 4)
         program["slots"] = _flat([(*slot, float(solid)) for (slot, _), solid in placed], MAX_CASTERS, 3)
         self._set_lights(program, origin, size)
+        program["anchor"] = tuple(snap(v / WORLD_SCALE) % 4 for v in origin)
         self.atlas.use(0)
         self.ctx.enable(self.ctx.BLEND)
         for glow, blend in ((0, (self.ctx.ZERO, self.ctx.SRC_COLOR)), (1, (self.ctx.ONE, self.ctx.ONE))):

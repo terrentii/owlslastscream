@@ -211,7 +211,7 @@ def title():
              int(5 + 13 * t), (110, 118, 140), int(120 * (1 - t) + 20))
         # передний план: (номер, x, низ, высота, отражение) в видимой части
     for n, x, y, height, flip in [
-        (2, 150, 356, 70, True), (3, 30, 368, 200, False), (1, 98, 372, 140, False),
+        (3, 0, 368, 200, False), (1, 52, 372, 140, False),
         (1, 594, 370, 200, True), (2, 640, 374, 210, False),
     ]:
         put_spruce(img, n, OX + x, OY + y, height, 0.08, flip)
@@ -233,8 +233,8 @@ def title():
     for path, x, y, flip in [
         ("persons/alien_ness/ness_small", 206, 214, False),
         ("persons/steady_alien_spacesuit_right-export", 240, 219, False),
-        ("persons/alien_sor/alien_sor_not_animated", 270, 213, False),
-        ("persons/steady_alien_spacesuit_right-export", 386, 223, True),
+        ("persons/alien_sor/sor_light", 270, 213, False),
+        ("persons/alien_urk/small/suit_idle0", 386, 223, True),
     ]:
         ImageDraw.Draw(img).ellipse([x - 12, y - 3, x + 12, y + 2], fill=(48, 66, 98))
         alien = load(path)

@@ -94,7 +94,8 @@ class Canvas:
     Порядок на экране: нижний слой (со сдвигом), подвижные спрайты, верхний слой.
     """
 
-    def __init__(self, window):
+    def __init__(self, window, rows=ROWS):
+        self.rows = rows
         self.window = window
         self.ctx = window.ctx
         self.size = None
@@ -111,7 +112,7 @@ class Canvas:
     def fit(self):
         """Подбирает целый множитель и размер холста под окно."""
         fw, fh = self.window.get_framebuffer_size()
-        self.factor = max(2, round(fh / ROWS))
+        self.factor = max(2, round(fh / self.rows))
         size = math.ceil(fw / self.factor), math.ceil(fh / self.factor)
         if size != self.size:
             self.size = self.width, self.height = size
@@ -161,6 +162,10 @@ class Canvas:
             self.camera.use()
             self._layer_blend()
 
+    def custom(self, draw):
+        """Рисует `draw(factor)` в окне, по порядку с подвижными спрайтами."""
+        self.sprites.append((None, draw, 0, 0))
+
     def overlay(self):
         """Всё дальнейшее рисуется поверх подвижных спрайтов и без сдвига."""
         self.layer("actors")
@@ -183,6 +188,24 @@ class Canvas:
         yield
         self._compose()
 
+    @contextmanager
+    def transparent(self):
+        """Прозрачный холст поверх уже нарисованного кадра (свой размер пикселя)."""
+        self.fit()
+        self.base.clear(color=(0, 0, 0, 0))
+        self.target = self.camera.render_target = self.base
+        self.camera.use()
+        self._layer_blend()
+        yield
+        self.ctx.screen.use()
+        self.ctx.viewport = 0, 0, self.full[0] * self.factor, self.full[1] * self.factor
+        self.ctx.enable(self.ctx.BLEND)
+        self.ctx.blend_func = self.ctx.ONE, self.ctx.ONE_MINUS_SRC_ALPHA
+        self.textures["base"].use(0)
+        self.program["opaque"] = 0.0
+        self.quad.render(self.program)
+        self.ctx.blend_func = self.ctx.BLEND_DEFAULT
+
     def _compose(self):
         width, height = self.full[0] * self.factor, self.full[1] * self.factor
         shifted = -self.offset[0], -self.offset[1], width, height
@@ -198,6 +221,11 @@ class Canvas:
             self._layer_blend()
             snap = lambda v: round(v * self.factor) / self.factor
             for texture, left, bottom, alpha in self.sprites:
+                if texture is None:  # свой шейдер: ему передаётся размер крупного пикселя
+                    left(self.factor)
+                    self.screen_camera.use()
+                    self._layer_blend()
+                    continue
                 arcade.draw_texture_rect(texture, arcade.LBWH(snap(left), snap(bottom), texture.width,
                                                               texture.height), pixelated=True, alpha=alpha)
         self.ctx.screen.use()

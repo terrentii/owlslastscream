@@ -7,10 +7,10 @@
 import math
 import random
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
-from scripts.make_title_art import (EARTH, H, OY, W, aurora, disk, forest, glow, halve, mix, moon,
-                                    moon_disk, ridge, sky, spruce)
+from scripts.make_title_art import (H, OY, W, aurora, forest, glow, halve, mix, moon, moon_disk, ridge,
+                                    sky, spruce)
 
 OUT = "resources/cutscene/"
 
@@ -36,15 +36,35 @@ def moon_ball():
     moon_disk(88).save(OUT + "moon.png")
 
 
-def earth_ball():
-    d, pad = 130, 9
-    img = Image.new("RGBA", (d + pad * 2, d + pad * 2))
-    draw = ImageDraw.Draw(img)
-    for i in range(pad, 0, -1):  # атмосфера
-        draw.ellipse([pad - i, pad - i, pad + d - 1 + i, pad + d - 1 + i],
-                     fill=(90, 160, 240, int(150 * (1 - i / (pad + 1)))))
-    img.alpha_composite(disk("earth", d, EARTH), (pad, pad))
-    img.save(OUT + "earth.png")
+def earth_map():
+    """Развёртка Земли в несколько плоских цветов; в альфа-канале облака (см. src/earth.py)."""
+    size = 384, 192
+    photo = Image.open("resources/cutscene/source/earth_map.jpg").convert("RGB").resize(size, Image.Resampling.BOX)
+    palette = [((10, 20, 46), (24, 52, 108)), ((30, 66, 100), (44, 96, 164)), ((60, 78, 45), (70, 112, 80)),
+               ((28, 48, 24), (50, 88, 68)), ((185, 155, 112), (178, 146, 108)), ((115, 92, 62), (134, 106, 86)),
+               ((232, 236, 242), (232, 238, 246))]
+    photo.putdata([min(palette, key=lambda c: sum((a - b) ** 2 for a, b in zip(here, c[0])))[1]
+                   for here in photo.getdata()])
+    photo = photo.filter(ImageFilter.ModeFilter(3)).convert("RGBA")
+
+    # облака: шум, вытянутый по широтам и закрученный
+    rnd = random.Random(8)
+    def noise(cell_x, cell_y):
+        small = Image.new("L", (size[0] // cell_x, size[1] // cell_y))
+        small.putdata([rnd.randrange(256) for _ in range(small.width * small.height)])
+        return small.resize(size, Image.Resampling.BICUBIC).load()
+    wide, mid, fine = noise(32, 24), noise(14, 12), noise(6, 6)
+    twist_x, twist_y = noise(40, 32), noise(40, 32)
+    px = photo.load()
+    for y in range(size[1]):
+        band = abs(math.sin(y / size[1] * math.pi * 3))  # облаков больше у экватора и в умеренных широтах
+        for x in range(size[0]):
+            sx = (x + (twist_x[x, y] - 128) // 3) % size[0]  # завихрения
+            sy = min(size[1] - 1, max(0, y + (twist_y[x, y] - 128) // 5))
+            value = 0.45 * wide[sx, sy] + 0.33 * mid[sx, sy] + 0.22 * fine[sx, sy] - 14 * band
+            alpha = 85 if value > 162 else 170 if value > 142 else 255
+            px[x, y] = (*px[x, y][:3], alpha)
+    photo.save(OUT + "earth_map.png")
 
 
 def clouds():
@@ -127,7 +147,7 @@ def clearing():
 if __name__ == "__main__":
     space()
     moon_ball()
-    earth_ball()
+    earth_map()
     clouds()
     night_forest()
     tower()

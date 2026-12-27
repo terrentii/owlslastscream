@@ -32,3 +32,25 @@ for factor, scale in ((2, scale2x), (3, scale3x)):
     assert result.size == (3 * factor, 3 * factor)
     assert set(result.getdata()) <= set(sample.getdata())
 print("OK pixel")
+
+# сдвиг камеры на целый пиксель не должен менять округление (иначе спрайты дрожат)
+from src.light import snap
+
+assert all(snap(v / 2 - k) == snap(v / 2) - k for v in range(-41, 41) for k in range(-7, 8))
+print("OK snap")
+
+# редкие движения: пришелец шевелится и возвращается в стойку
+import arcade
+from src.idle import MOVES, Fidget
+
+for name in MOVES:
+    stand = arcade.load_texture({"urk": "resources/persons/alien_urk/small/suit_idle0.png",
+                                 "sor": "resources/persons/alien_sor/sor_light.png",
+                                 "ness": "resources/persons/alien_ness/ness_small.png"}[name])
+    sprite = arcade.Sprite(stand)
+    fidget, seen = Fidget(sprite, name), []
+    for _ in range(3000):  # 30 секунд
+        fidget.update(0.01)
+        seen.append(sprite.texture is stand)
+    assert not all(seen) and sum(seen) > len(seen) * 0.6, name
+print("OK idle")
