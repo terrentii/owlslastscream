@@ -54,3 +54,47 @@ for name in MOVES:
         seen.append(sprite.texture is stand)
     assert not all(seen) and sum(seen) > len(seen) * 0.6, name
 print("OK idle")
+
+# квест с картой: Несс просит, компьютер настраивается, стадия запоминается
+from types import SimpleNamespace
+from src.quest import COMPUTER_AT, SETUP_TIME, MapQuest
+
+view = SimpleNamespace(story_phases={}, save_game=lambda: None)
+quest = MapQuest(view)
+quest.start()
+assert not quest.busy  # без просьбы Несса настраивать нечего
+assert "навигационную сетку" in " ".join(quest.talk()) and quest.stage == "asked"
+assert quest.near(COMPUTER_AT) and not quest.near((0, 0))
+quest.start()
+quest.update(SETUP_TIME)
+assert view.story_phases == {"map": "done"} and not quest.busy and quest.mapped
+assert "сигнал" in " ".join(quest.talk()) and quest.stage == "scout" and quest.mapped
+print("OK quest")
+
+# поворот к собеседнику: по шагам туда и обратно
+from src.turn import Turner, side_of
+
+assert [side_of(*d) for d in ((100, 0), (-100, 0), (10, 100), (-10, 100), (0, -100))] == [2, -2, 3, -3, 0]
+sprite = arcade.Sprite("resources/persons/alien_sor/sor_light.png")
+turner = Turner(sprite, "sor", Fidget(sprite, "sor"))
+for _ in range(50):
+    turner.update(0.02, (sprite.center_x + 10, sprite.center_y + 100))
+assert turner.step == 3 and sprite.texture is turner.textures[3]
+for _ in range(50):
+    turner.update(0.02)
+assert turner.step == 0
+print("OK turn")
+
+# тропы проходимы от поляны до конца, восточная ведёт к выходу в город
+from src.forest import PATHS, clear_depth
+
+assert all(clear_depth(x, y) > 150 for path in PATHS for x, y, _ in path if abs(x - 640) < 5300)
+assert clear_depth(5230, 265) > 0 and clear_depth(5190, 480) > 0
+print("OK paths")
+
+# русская раскладка: так pyglet на Linux отдаёт «у», «ц» и «ф» — номером клавиши
+from pyglet.window.key import user_key
+from src.window import RUSSIAN_KEYS
+
+assert [RUSSIAN_KEYS[user_key(code)] for code in (26, 25, 38)] == [arcade.key.E, arcade.key.W, arcade.key.A]
+print("OK keys")

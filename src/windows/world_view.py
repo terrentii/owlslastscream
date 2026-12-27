@@ -73,11 +73,20 @@ class WorldView(arcade.View):
             self.draw_player()
             canvas.layer("ui")  # дальше всё в пикселях холста, поверх ёлок
             self.window.snow.draw()
+            if not self.paused:
+                self.draw_hud(*canvas.size)
             if self.dialogue_active:
                 self.draw_dialogue(*canvas.size)
             if self.paused:
                 self.draw_pause(*canvas.size)
             self.window.draw_fps()
+        self.draw_overlay(canvas)
+
+    def draw_hud(self, w, h):
+        pass
+
+    def draw_overlay(self, canvas):
+        """После холста, прямо в окно: то, что должно двигаться плавно."""
 
     def draw_dialogue(self, w, h):
         width = min(w - 8, 300)

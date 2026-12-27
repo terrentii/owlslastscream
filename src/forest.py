@@ -1,4 +1,4 @@
-"""Поляна и три дороги в лесу: где можно ходить и где растут ёлки.
+"""Поляна и три тропы в лесу: где можно ходить и где растут ёлки.
 
 Проходимое задано геометрией, а не стенами: проверка стоит одинаково при любом числе
 деревьев. Отдельные ёлки на поляне добавляют свои круги у ствола.
@@ -11,24 +11,60 @@ import arcade
 from src.pixel import WORLD_SCALE
 
 CENTER = 640, 360
-CLEARING = 1950          # радиус поляны
-ROADS = (0, 120, 240)    # направления дорог, градусы
-ROAD_HALF, ROAD_LENGTH = 340, 6000
+CLEARING = 1950          # средний радиус поляны
+# тропы нарисованы по точкам: (направление, градусы; [(удаление от центра, увод вбок)])
+ROADS = (
+    (0, ((1500, 0), (1950, 30), (2500, 300), (3300, 90), (3900, -230), (4600, 0), (5300, 30), (6000, -40))),
+    (120, ((1500, 0), (1950, -60), (2450, -360), (3200, -130), (3900, 340), (4700, 250), (5400, -90), (6000, -160))),
+    (240, ((1500, 0), (1950, 50), (2500, 260), (3150, 430), (3900, 60), (4600, -290), (5300, -210), (6000, -80))),
+)
+ROAD_HALF = 235          # средняя полуширина тропы
 EDGE = 5600              # до какого удаления от центра растёт лес
 TRUNK = 36               # радиус ствола одиночной ёлки
 CELL = 384               # клетка для быстрого поиска видимых ёлок
 TREES = "resources/pixel/trees/spruce_{}_{}.png"
 
 
+def _spline(points, step=8):
+    """Плавная кривая (Катмулл — Ром) через все точки."""
+    points = [points[0], *points, points[-1]]
+    for p0, p1, p2, p3 in zip(points, points[1:], points[2:], points[3:]):
+        for n in range(step):
+            t = n / step
+            yield tuple(0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t
+                               + (3 * b - a - 3 * c + d) * t ** 3) for a, b, c, d in zip(p0, p1, p2, p3))
+
+
+def _road(angle, points, phase):
+    """Тропа в мире: [(x, y, полуширина)]; ширина гуляет, у поляны — раструб."""
+    ux, uy = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    line = []
+    for along, side in _spline(points):
+        half = ROAD_HALF + 45 * math.sin(along / 260 + phase) + 30 * math.sin(along / 97 + phase * 3)
+        half += 170 * max(0.0, 1 - abs(along - 1900) / 650)
+        line.append((CENTER[0] + ux * along - uy * side, CENTER[1] + uy * along + ux * side, half))
+    return line
+
+
+PATHS = [_road(angle, points, phase) for phase, (angle, points) in enumerate(ROADS)]
+# отрезки разложены по клеткам: проверка точки не перебирает все тропы
+BUCKET, REACH = 600, 500
+_segments = {}
+for path in PATHS:
+    for (ax, ay, ah), (bx, by, bh) in zip(path, path[1:]):
+        for i in range(int((min(ax, bx) - REACH) // BUCKET), int((max(ax, bx) + REACH) // BUCKET) + 1):
+            for j in range(int((min(ay, by) - REACH) // BUCKET), int((max(ay, by) + REACH) // BUCKET) + 1):
+                _segments.setdefault((i, j), []).append((ax, ay, bx - ax, by - ay, ah, bh - ah))
+
+
 def clear_depth(x, y):
     """Насколько точка внутри открытого места (отрицательно: в чаще)."""
     dx, dy = x - CENTER[0], y - CENTER[1]
-    depth = CLEARING - math.hypot(dx, dy)
-    for road in ROADS:
-        ux, uy = math.cos(math.radians(road)), math.sin(math.radians(road))
-        along = dx * ux + dy * uy
-        if 0 < along < ROAD_LENGTH:
-            depth = max(depth, ROAD_HALF - abs(dy * ux - dx * uy))
+    angle = math.atan2(dy, dx)  # край поляны неровный, а не по циркулю
+    depth = CLEARING + 110 * math.sin(3 * angle + 1) + 70 * math.sin(7 * angle) - math.hypot(dx, dy)
+    for ax, ay, sx, sy, half, grow in _segments.get((int(x // BUCKET), int(y // BUCKET)), ()):
+        t = max(0.0, min(1.0, ((x - ax) * sx + (y - ay) * sy) / (sx * sx + sy * sy or 1)))
+        depth = max(depth, half + grow * t - math.hypot(x - ax - sx * t, y - ay - sy * t))
     return depth
 
 

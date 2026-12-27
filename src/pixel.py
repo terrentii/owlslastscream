@@ -94,8 +94,9 @@ class Canvas:
     Порядок на экране: нижний слой (со сдвигом), подвижные спрайты, верхний слой.
     """
 
-    def __init__(self, window, rows=ROWS):
-        self.rows = rows
+    def __init__(self, window, rows=ROWS, step=1):
+        """step=3: пиксель ровно втрое крупнее, чем у холста с rows*3 (панель и буквы поверх неё)."""
+        self.rows, self.step = rows, step
         self.window = window
         self.ctx = window.ctx
         self.size = None
@@ -112,7 +113,7 @@ class Canvas:
     def fit(self):
         """Подбирает целый множитель и размер холста под окно."""
         fw, fh = self.window.get_framebuffer_size()
-        self.factor = max(2, round(fh / self.rows))
+        self.factor = self.step * max(2, round(fh / self.rows / self.step))
         size = math.ceil(fw / self.factor), math.ceil(fh / self.factor)
         if size != self.size:
             self.size = self.width, self.height = size

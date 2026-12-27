@@ -18,6 +18,10 @@ def _russian_keys():
         for code in (0x6C0 + koi.index(russian), 0x6E0 + koi.index(russian),  # X11, обе высоты
                      ord(russian), ord(russian.upper())):                    # Windows, macOS
             table[code] = table[0x01000000 + code] = ord(latin)
+    # Linux: незнакомую pyglet букву он отдаёт не символом, а номером самой клавиши
+    for first, row in ((24, "qwertyuiop"), (38, "asdfghjkl"), (52, "zxcvbnm")):
+        for keycode, latin in enumerate(row, first):
+            table[pyglet.window.key.user_key(keycode)] = ord(latin)
     return table
 
 

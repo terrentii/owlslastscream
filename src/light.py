@@ -209,7 +209,7 @@ void main() {
     if (distance(albedo, vec3(0.91, 0.84, 0.24)) < 0.03 || distance(albedo, vec3(1.0, 0.99, 0.59)) < 0.03
             || distance(albedo, vec3(0.51, 0.92, 0.78)) < 0.03 || distance(albedo, vec3(0.98, 1.0, 0.0)) < 0.03
             || distance(albedo, vec3(1.0, 0.94, 0.1)) < 0.03 || distance(albedo, vec3(0.94, 1.0, 0.21)) < 0.03
-            || distance(albedo, vec3(1.0, 0.0, 0.0)) < 0.03) {
+            || distance(albedo, vec3(1.0, 0.0, 0.0)) < 0.03 || distance(albedo, vec3(0.81, 0.96, 1.0)) < 0.03) {
         color = vec4(albedo, 1.0);
         return;
     }
@@ -326,7 +326,7 @@ class Lighting:
     def _set_lights(self, program, origin, size):
         s = WORLD_SCALE
         middle = origin[0] + size[0] * s / 2, origin[1] + size[1] * s / 2
-        lights = sorted([*self.lights, *self.glows], key=lambda l: math.dist((l.x, l.y), middle) - l.radius)[:MAX_LIGHTS]
+        lights = sorted([l for l in [*self.lights, *self.glows] if l.strength > 0], key=lambda l: math.dist((l.x, l.y), middle) - l.radius)[:MAX_LIGHTS]
         program["light_count"] = len(lights)
         program["lights"] = _flat([((l.x - origin[0]) / s, (l.y - origin[1]) / s, l.height / s, l.radius / s)
                                    for l in lights], MAX_LIGHTS, 4)

@@ -4,7 +4,9 @@
 """
 import os
 
-from PIL import Image
+from PIL import Image, ImageDraw
+
+from src.registry import ALIEN_IDLE_RIGHT_PATH
 
 PERSONS = "resources/persons/"
 LAMP_HERO = (255, 239, 25)
@@ -194,6 +196,332 @@ def idle():
 
 
 
+# ---------- повороты к собеседнику ----------
+INK = (8, 7, 27, 255)
+# кто: (картинка спереди, цвет лампы, окно лица (слева, сверху, справа, снизу) от края фигуры,
+#       ось тела по x, строк в портрете, ранец на спине (ширина, высота, верх, цвет))
+TURNS = {
+    "sor": ("alien_sor/sor_light.png", (255, 0, 0), (6, 4, 14, 11), 23.5, 16, (7, 10, 21, (196, 200, 224))),
+    "ness": ("alien_ness/ness_small.png", (251, 255, 0), (7, 7, 22, 15), 13.5, 19, (10, 9, 21, (196, 200, 224))),
+    "urk": ("alien_urk/small/suit_idle0.png", LAMP, (3, 6, 15, 13), 24.5, 17, (10, 10, 30, PLATE)),
+}
+# профили (смотрят вправо) нарисованы по пикселям
+SOR_COLORS = {"K": (0, 0, 0), "w": (20, 107, 0), "j": (78, 100, 82), "g": (45, 67, 40),
+              "G": (223, 227, 255), "c": (122, 126, 152), "d": (17, 17, 17)}
+SOR_SIDE = """
+.....KKKKKK.....
+....KwwwwwwK....
+....KwwwwwwwK...
+...KwwwwwwwwK...
+...KwwwwwKKwK...
+...KwwwwwKKwK...
+...KwwwwwKKwK...
+...KwwwwwKKwK...
+...KwwwwwKKwK...
+...KwwwwwwKwwK..
+....KwwwwwwwK...
+....KwwwwwwK....
+.....KwwwwK.....
+....KKwwwwKK....
+...KjjKKKKjjK...
+...KjjKggKjjK...
+....KKKKKKKK....
+......KGGK......
+......KGGK......
+......KGGK......
+.....KKGGKK.....
+....KcGGGGGK....
+....KcGGGGGGK...
+....KcGKKKGGK...
+....KcKGGGKGK...
+....KcKGGGKGK...
+....KcKGGGKK....
+....KcKcGGKK....
+.....KKcGGKK....
+.....KKGGGKK....
+.....KcKGGGK....
+.....KcKGGGK....
+.....KcKGGGK....
+.....KcGKGGGK...
+.....KcGKGGGK...
+....KddddKGGK...
+....KddddKKKKK..
+....KGGGKwwwwK..
+....KcGGKwwwwK..
+....KcGGKwKwKwK.
+....KcGGKwKwKwK.
+....KcGGKwKwKwK.
+....KcGKKwKwKwK.
+....KcGKKwKwKwK.
+....KcGK.KKKKKK.
+....KcGK.KcGK...
+....KcGK.KcGK...
+....KcGK..KcGK..
+....ddddd.ddddd.
+"""
+NESS_SIDE_COLORS = {"K": (0, 0, 0), "d": (31, 31, 31), "e": (50, 79, 40), "f": (223, 227, 255),
+                    "h": (122, 126, 152), "n": (18, 18, 18)}
+NESS_SIDE = """
+...KddKeeeeKdK..
+....KKKKKKKKK...
+....KffhffhfK...
+...KfffffffffK..
+...KhffKKKfffK..
+...KhfKfffKffK..
+...KhfKfffKffK..
+...KhfKfffKffK..
+...KhfKfffKffK..
+...KhfKfffKffK..
+...KhffKKKfffK..
+...KKKKKKKKKKK..
+....KKKKKKKKK...
+....KhffffffK...
+....KhffffhfK...
+....KhffKfffK...
+....KhffKfffK...
+....KhfK.KfffK..
+....KKKK.KKKKK..
+....KnnK.KnnnnK.
+....KKKK.KKKKKK.
+"""
+
+
+def paint(rows, colors):
+    lines = rows.split()
+    img = Image.new("RGBA", (max(map(len, lines)), len(lines)))
+    px = img.load()
+    for y, line in enumerate(lines):
+        for x, char in enumerate(line):
+            if char != ".":
+                px[x, y] = (*colors[char], 255)
+    return img
+
+
+def find_lamp(img, color):
+    px = img.load()
+    return next((x, y) for y in range(img.height) for x in range(img.width) if px[x, y][:3] == color)
+
+
+def without_lamp(img, color):
+    out = img.copy()
+    out.putpixel(find_lamp(img, color), (223, 227, 255, 255))
+    return out
+
+
+def take_eyes(img, window):
+    """Стирает глаза в окне лица и возвращает их: (левый, правый) — списки точек."""
+    left, top = img.getbbox()[:2]
+    px = img.load()
+    box = [(x, y) for y in range(top + window[1], top + window[3]) for x in range(left + window[0], left + window[2])]
+    dark = [p for p in box if px[p][3] and sum(px[p][:3]) < 40]
+    colors = [px[p] for p in box if px[p][3] and px[p][1] > px[p][0] + 15]
+    skin = max(set(colors), key=colors.count)
+    for p in dark:
+        px[p] = skin
+    middle = left + (window[0] + window[2]) / 2
+    return [p for p in dark if p[0] < middle], [p for p in dark if p[0] >= middle]
+
+
+def put(img, points, dx):
+    px = img.load()
+    for x, y in points:
+        if px[x + dx, y][3] and sum(px[x + dx, y][:3]) > 40:  # не на контур
+            px[x + dx, y] = (0, 0, 0, 255)
+
+
+def mirror(img, axis):
+    """Отражает вокруг оси тела, а не середины картинки: фигура не отъезжает вбок."""
+    out = Image.new("RGBA", img.size)
+    out.paste(img.transpose(Image.Transpose.FLIP_LEFT_RIGHT), (round(2 * axis - (img.width - 1)), 0))
+    return out
+
+
+def at_axis(sprite, size, axis):
+    """Ставит профиль на холст: ногами на землю, серединой на ось."""
+    out = Image.new("RGBA", size)
+    out.alpha_composite(sprite, (round(axis - 7.5), size[1] - sprite.height))
+    return out
+
+
+URK_COLORS = {"K": (8, 7, 27), "w": (72, 115, 55), "g": (46, 74, 36), "c": (223, 227, 255),
+              "b": (122, 126, 152), "d": (28, 30, 40), "f": (82, 90, 122)}
+URK_SIDE = """
+....KKKKKKK.....
+..KKwwwwwwwKK...
+.KgwwwwwwwwwwK..
+KgwwwwwwwwwwwwK.
+KgwwwwwwwwwwwwK.
+KgwwwwwwwwwwwwK.
+KgwwwwwKKwwwwwK.
+KgwwwwwKKKKwwwK.
+KgwwwwwKKKKKwwK.
+KgwwwwwwKKKKKwK.
+KgwwwwwwwKKKKwK.
+KgwwwwwwwwKKwwK.
+.KgwwwwwwwwwwwK.
+.KgwwwwwwwwwwK..
+..KggwwwwwwwK...
+...KKgwwwwwKK...
+.....KggwwKK....
+.....KKwwwKK....
+...KKKKKKKKKKK..
+...KcccccccccK..
+...KcccccccccK..
+...KcKKKKccKddK.
+...KKccccKcKddK.
+...KKccccKcKddK.
+...KKccccKcKfdK.
+...KKccccKcKddK.
+...KcKcccKcKddK.
+...KcKcccKccKKK.
+...KbcKcccKccK..
+...KbcKKKKKccK..
+...KKKKwwwKKKK..
+...KbcKwwwKccK..
+...KbcKKKKKccK..
+....KbccccccK...
+....KbccKcccK...
+....KbcK.KccK...
+....KbcK.KccK...
+....KbcK.KccK...
+....KbbK.KbbbK..
+....KKKK.KKKKK..
+"""
+
+
+def ness_head(size, pose, antenna):
+    """Голова Несса вполоборота и в профиль (смотрит вправо): голая голова и наушники —
+    тонкая дуга поверх макушки и чашки, уезжающие вслед за головой.
+
+    antenna=False — антенна на дальней чашке и лишь выглядывает из-за головы.
+    """
+    ink, white, grey = (0, 0, 0, 255), (228, 232, 255, 255), (122, 126, 152, 255)
+    skin, light, dark = (92, 148, 73, 255), (107, 174, 83, 255), (52, 91, 40, 255)
+    side = pose == "side"
+    img = Image.new("RGBA", size)
+    draw = ImageDraw.Draw(img)
+
+    def mast(foot, tip):
+        draw.line([foot, tip], fill=ink, width=2)
+        draw.rectangle([tip[0] - 2, tip[1] - 2, tip[0] + 1, tip[1] + 1], fill=(172, 50, 50, 255), outline=ink)
+
+    def cup(box):
+        draw.ellipse(box, fill=white, outline=ink)
+        if box[2] - box[0] > 4:
+            draw.ellipse([box[0] + 2, box[1] + 2, box[2] - 2, box[3] - 2], fill=grey)
+
+    if not antenna:
+        mast((14, 7) if side else (22, 9), (19, 2) if side else (24, 2))
+    if not side:
+        cup((20, 7, 24, 14))  # дальняя чашка выглядывает из-за щеки
+    head = [4, 4, 22, 17] if side else [5, 4, 22, 17]
+    draw.ellipse(head, fill=skin, outline=ink)
+    draw.arc([head[0] + 2, head[1] + 1, head[2] - 2, head[3] - 2], 250, 340, fill=light, width=2)
+    draw.arc([head[0] + 1, head[1], head[2] - 1, head[3] - 1], 50, 130, fill=dark, width=2)
+    if side:
+        draw.polygon([(16, 8), (18, 8), (21, 11), (21, 13), (19, 14), (16, 11)], fill=ink)
+        band = [(10, 9), (10, 5), (12, 3), (14, 3)]
+        ear = (6, 7, 13, 15)
+    else:
+        draw.polygon([(10, 8), (12, 8), (15, 11), (15, 13), (13, 14), (10, 11)], fill=ink)
+        draw.polygon([(20, 8), (21, 8), (21, 11), (19, 14), (18, 13), (18, 11)], fill=ink)
+        band = [(5, 9), (6, 5), (10, 3), (17, 3), (21, 5), (22, 8)]
+        ear = (2, 7, 8, 15)
+    draw.line(band, fill=ink, width=4, joint="curve")
+    draw.line(band, fill=white, width=2, joint="curve")
+    cup(ear)
+    if antenna:
+        mast((ear[0] + 2, ear[1] + 1), (ear[0] - 1, 2))
+    return img
+
+
+def turned_body(img, neck):
+    """Тело вполоборота: дальняя (правая) половина сжата сильнее ближней. Убираются целые
+    столбцы, где меньше всего контура, поэтому обводка рук и ног не рвётся."""
+    left, _, right, bottom = img.getbbox()
+    px = img.load()
+    middle = (left + right) // 2
+    ink = {x: sum(1 for y in range(neck, bottom) if px[x, y][3] and sum(px[x, y][:3]) < 60)
+           for x in range(left, right)}
+    drop = []
+    for start, stop, count in ((left + 1, middle, 1), (middle, right - 1, 3)):
+        for x in sorted(range(start, stop), key=lambda x: (ink[x], x)):
+            if count and all(abs(x - d) > 1 for d in drop):
+                drop.append(x)
+                count -= 1
+    keep = [x for x in range(left, right) if x not in drop]
+    out = img.copy()
+    out.paste((0, 0, 0, 0), (0, neck, img.width, img.height))
+    for new_x, x in enumerate(keep, left + len(drop) // 2):
+        out.paste(img.crop((x, neck, x + 1, img.height)), (new_x, neck))
+    return out
+
+
+def side_of_crew(name, front, axis, antenna=True):
+    """Профиль вправо; лампочка на дальней руке и не видна."""
+    if name == "sor":
+        return at_axis(paint(SOR_SIDE, SOR_COLORS), front.size, axis)
+    if name == "urk":
+        return at_axis(paint(URK_SIDE, URK_COLORS), front.size, axis)
+    body = at_axis(paint(NESS_SIDE, NESS_SIDE_COLORS), front.size, axis)
+    body.alpha_composite(ness_head(front.size, "side", antenna))
+    return body
+
+
+def turn_frames(name):
+    source, lamp, window, axis, _, (pack_w, pack_h, pack_top, pack_color) = TURNS[name]
+    front = load(source)
+    spot = find_lamp(front, lamp)
+    neck = front.getbbox()[1] + 17 if name != "ness" else 18
+
+    quarter = without_lamp(front, lamp)
+    if name != "ness":  # глаза сдвигаются, но не срезаются: дальний остаётся на месте
+        left_eye, right_eye = take_eyes(quarter, window)
+        put(quarter, left_eye, 1)
+        put(quarter, right_eye, 0)
+    quarter = turned_body(quarter, neck)
+    quarter_left = mirror(quarter, axis)
+    if name == "ness":
+        for img, turned, antenna in ((quarter, False, True), (quarter_left, True, False)):
+            head = ness_head(front.size, "quarter", antenna)
+            img.paste((0, 0, 0, 0), (0, 0, img.width, neck))
+            img.alpha_composite(mirror(head, axis) if turned else head)
+    add_lamp(quarter, lamp, (spot[0] - 2, spot[1]))
+    add_lamp(quarter_left, lamp, spot)  # та же рука, что и спереди
+
+    side = side_of_crew(name, front, axis)
+    near = side_of_crew(name, front, axis, antenna=False)  # смотрит влево: ближе другой бок
+    add_lamp(near, lamp, (round(axis), spot[1]))
+
+    back = without_lamp(front, lamp)
+    take_eyes(back, window)
+    back = mirror(back, axis)
+    x0 = round(axis - (pack_w - 1) / 2)
+    draw = ImageDraw.Draw(back)
+    draw.rounded_rectangle([x0, pack_top, x0 + pack_w - 1, pack_top + pack_h - 1], radius=2,
+                           fill=(*pack_color, 255), outline=INK)
+    for y in (pack_top + 3, pack_top + pack_h - 3):
+        draw.line([(x0 + 2, y), (x0 + pack_w - 3, y)], fill=(122, 126, 152, 255))
+
+    return {"q_right": quarter, "q_left": quarter_left, "right": side, "left": mirror(near, axis), "back": back}
+
+
+def turns():
+    os.makedirs(PERSONS + "turn", exist_ok=True)
+    os.makedirs(PERSONS + "portraits", exist_ok=True)
+    for name, (source, *_, rows, _) in TURNS.items():
+        for pose, img in turn_frames(name).items():
+            img.save(f"{PERSONS}turn/{name}_{pose}.png")
+        front = load(source)
+        left, top, right, _ = front.getbbox()
+        head = front.crop((left, top, right, top + rows))
+        head.crop(head.getbbox()).save(f"{PERSONS}portraits/{name}.png")
+    hero = load(ALIEN_IDLE_RIGHT_PATH.removeprefix(PERSONS))
+    left, top, right, _ = hero.getbbox()
+    head = hero.crop((left, top, right, top + 17))
+    head.crop(head.getbbox()).save(f"{PERSONS}portraits/hero.png")
+
+
 def clean_lamp(target):
     """Оставляет от красной лампы один огонёк: нарисованный вокруг отсвет заменяет свет игры."""
     img = Image.open(PERSONS + target).convert("RGBA")
@@ -223,3 +551,4 @@ if __name__ == "__main__":
     idle_left()
     urk()
     idle()
+    turns()

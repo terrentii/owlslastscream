@@ -1,9 +1,16 @@
 import arcade
+from src.dialogue import LINES, TALK_RANGE, Dialogue
+from src.camps import MISSION, TECH, URK_PLACE, Camps
 from src.forest import Forest
+from src.hub import Hub
 from src.idle import Fidget
 from src.lamps import make_lamps, positions
 from src.light import Light
+from src.minimap import Minimap
 from src.pixel import WORLD_SCALE
+from src.quest import SIGNAL_PLACE, MapQuest
+from src.ui import EDGE, PANEL, TEXT, pixel_panel, pixel_text
+from src.turn import Turner
 from src.settings import settings
 from src.windows.world_view import WorldView
 from src.animations.RunningAlien import RunningAlien
@@ -30,6 +37,9 @@ class GameView(WorldView):
         self.story_phases = self.load_story_phases()
 
         self.paused = False
+        self.quest = MapQuest(self)
+        self.dialogue = Dialogue(window)
+        self.hub = Hub(window, self.quest)
 
         tile = arcade.load_texture('resources/pixel/snow.png')
         self.bg_list = arcade.SpriteList()
@@ -62,7 +72,8 @@ class GameView(WorldView):
         self.arrow_list.append(self.arrow)
         
         # Флаг для отображения стрелки
-        self.show_arrow = False
+        self.show_arrow = self.story_phases.get("map") == "scout"
+        self.arrow.alpha = 255 if self.show_arrow else 0
 
         # Настройки spaceship
         spaceship_texture = arcade.load_texture('resources/pixel/spaceship.png')
@@ -89,36 +100,43 @@ class GameView(WorldView):
         self.sor.center_y = settings.height // 4 + 500
         self.npc_list.append(self.sor)
 
-        # Урк, охрана: стоит у корабля
+        # Урк, охрана: стоит в лагере миссии
         self.urk = arcade.Sprite('resources/persons/alien_urk/small/suit_idle0.png', scale=WORLD_SCALE)
-        self.urk.position = 339, 150
+        self.urk.position = URK_PLACE[0], URK_PLACE[1] + 72
         self.npc_list.append(self.urk)
-        self.fidgets = [Fidget(self.urk, "urk"), Fidget(self.sor, "sor"), Fidget(self.ness, "ness")]
+        self.turners = {name: Turner(sprite, name, Fidget(sprite, name))
+                        for name, sprite in (("urk", self.urk), ("sor", self.sor), ("ness", self.ness))}
 
         # Фонарики
         keep_clear = [(0, 0), (-240, 0), (240, 0), self.ness.position, self.sor.position, (settings.width // 2, settings.height // 2)]
-        self.torch_list = make_lamps(positions((settings.width // 2, settings.height // 2), keep_clear))
+        spots = positions((settings.width // 2, settings.height // 2), keep_clear)
+        # у лагерей свой свет: общие фонарики не ставим рядом
+        self.torch_list = make_lamps([p for p in spots if min(math.dist(p, TECH), math.dist(p, MISSION)) > 700])
         # Знак у выхода в город и лес вокруг
         self.sign = arcade.Sprite('resources/pixel/sign.png', scale=WORLD_SCALE)
         self.sign.center_x, self.sign.center_y = 5190, 480
-        keep = [(0, 0, 500), (*self.ness.position, 300), (*self.sor.position, 300), (*self.urk.position, 300),
+        keep = [(0, 0, 500), (*self.ness.position, 300), (*self.sor.position, 300), (*self.urk.position, 300), (*TECH, 600), (*MISSION, 600),
                 (settings.width // 2, settings.height // 2, 300),
                 *((lamp.center_x, lamp.bottom, 220) for lamp in self.torch_list)]
         self.forest = Forest(keep)
 
-        self.lighting.lights = [Light(lamp.center_x, lamp.bottom, lamp.height * 0.85) for lamp in self.torch_list]
-        # корабль и стойки заслоняют луну и свет
-        self.lighting.casters = [self.spaceship, self.sign, *self.torch_list]
-        self.lighting.solids = [self.spaceship]
+        self.camps = Camps()
+        self.minimap = Minimap(window.ctx, [("ship", (0, 0)), ("tech", TECH), ("mission", MISSION),
+                                        ("signal", SIGNAL_PLACE)])
+        self.clock = 0.0
+        self.torch_lights = [Light(lamp.center_x, lamp.bottom, lamp.height * 0.85) for lamp in self.torch_list]
+        self.lighting.lights = [*self.torch_lights, *self.camps.lights]
+        # корабль, стойки и лагеря заслоняют луну и свет
+        self.lighting.casters = [self.spaceship, self.sign, *self.torch_list, *self.camps.props.values()]
+        self.lighting.solids = [self.spaceship, *self.camps.solids]
 
         # коллизия для spaceship
         self.spaceship.width = spaceship_texture.width * WORLD_SCALE
         self.spaceship.height = spaceship_texture.height * WORLD_SCALE
 
-        self.speaker_texture = arcade.load_texture('resources/persons/alien_ness/ness_small.png')
 
         # сохранение могло остаться в чаще или внутри корабля: вывести игрока на открытое место
-        if not self.forest.free(self.alien.center_x, self.alien.bottom):
+        if not self.walkable(self.alien.center_x, self.alien.bottom):
             self.alien.position = settings.width // 2, settings.height // 2
         while arcade.check_for_collision_with_list(self.alien, self.buildings_list):
             self.alien.center_x += 32
@@ -132,12 +150,14 @@ class GameView(WorldView):
     def draw_world(self):
         canvas = self.window.pixels
         self.bg_list.draw(pixelated=True)
+        self.camps.ground.draw(pixelated=True)
         (left, bottom), (width, height) = self._frame()
         right, top = left + width * WORLD_SCALE, bottom + height * WORLD_SCALE
         trees = self.forest.visible(left, bottom, right, top)
         self.draw_night(self.ness, self.sor, self.urk, *(tree for tree in trees if tree.shadow))
         # всё стоящее по порядку от дальнего к ближнему; кто ниже героя, тот перед ним
-        things = [t for t in (self.spaceship, self.ness, self.sor, self.urk, self.sign, *self.torch_list)
+        things = [t for t in (self.spaceship, self.ness, self.sor, self.urk, self.sign, *self.torch_list,
+                              *self.camps.props.values())
                   if left - 500 < t.center_x < right + 500 and bottom - 500 < t.center_y < top + 500]
         things = sorted(trees + things, key=lambda t: -t.bottom)
         feet = self.alien.bottom
@@ -145,6 +165,71 @@ class GameView(WorldView):
         canvas.layer("front")
         hero = ((self.alien.center_x - left) / WORLD_SCALE, (self.alien.center_y - bottom) / WORLD_SCALE, 34.0)
         self.draw_figures(*(t for t in things if t.bottom < feet), fade=(self.spaceship,), hole=hero)
+
+    def partner(self):
+        """Кто из команды стоит рядом (или None)."""
+        distance, name = min((arcade.get_distance_between_sprites(self.alien, turner.sprite), name)
+                             for name, turner in self.turners.items())
+        return name if distance < TALK_RANGE else None
+
+    def interact(self):
+        """E: вести разговор дальше, начать его или сесть за компьютер."""
+        if self.dialogue.who:
+            self.dialogue.advance()
+            if not self.dialogue.who:
+                self.after_talk("ness")
+        elif who := self.partner():
+            lines = [("ness", line) for line in self.quest.talk()] if who == "ness" else LINES[who]
+            self.dialogue.above = self.turners[who].sprite.center_y < self.alien.center_y - 40
+            self.dialogue.open(who, lines)
+        elif self.quest.near(self.alien.position):
+            self.hub.show()
+            self.left_pressed = self.right_pressed = self.up_pressed = self.down_pressed = False
+
+    def after_talk(self, who):
+        if who == "ness" and self.quest.stage == "scout":  # Несс отправил к сигналу
+            self.show_arrow = True
+            self.arrow.alpha = 255
+
+    def update_talk(self, delta_time):
+        """Отошёл — разговор окончен."""
+        if self.dialogue.who and self.partner() != self.dialogue.who:
+            self.after_talk(self.dialogue.who)
+            self.dialogue.close()
+        self.dialogue.update(delta_time)
+
+    def on_mouse_motion(self, x, y, dx, dy):
+        if self.hub.open and not self.paused:
+            self.hub.mouse(x, y)
+
+    def on_mouse_press(self, x, y, button, modifiers):
+        if self.hub.open and not self.paused and button == arcade.MOUSE_BUTTON_LEFT:
+            self.hub.mouse(x, y, pressed=True)
+
+    def walkable(self, x, y):
+        return self.forest.free(x, y) and self.camps.free(x, y)
+
+    def draw_hud(self, w, h):
+        if self.quest.mapped:
+            self.minimap.frame(w, h)
+        self.quest.draw(w, h, self.alien.position)
+        prompt = None
+        if not (self.dialogue.who or self.hub.open or self.quest.notice):
+            prompt = "E — поговорить" if self.partner() else \
+                "E — компьютер" if self.quest.near(self.alien.position) else None
+        if prompt:
+            pixel_panel(w // 2, 24, 100, 15, PANEL, EDGE)
+            pixel_text(prompt, w // 2, 24, TEXT).draw()
+
+    def draw_overlay(self, canvas):
+        if self.paused:
+            return
+        if self.hub.open:
+            self.hub.draw()
+            return
+        if self.quest.mapped:
+            self.minimap.draw(canvas, self.alien.position, self.clock)
+        self.dialogue.draw()
 
     def on_update(self, delta_time):
         if self.paused:
@@ -169,19 +254,26 @@ class GameView(WorldView):
         elif self.down_pressed and not self.up_pressed:
             self.alien.change_y = -settings.PLAYER_SPEED
 
+        self.quest.update(delta_time)
+        if self.hub.open or self.quest.busy:  # за компьютером герой стоит
+            self.alien.change_x = self.alien.change_y = 0
+
         # Обновление позиций
-        for fidget in self.fidgets:
-            fidget.update(delta_time)
+        self.clock += delta_time
+        self.camps.update(delta_time, self.alien.position)
+        self.lighting.lights = [*self.torch_lights, *self.camps.lights]
+        for name, turner in self.turners.items():  # собеседник смотрит на героя
+            turner.update(delta_time, self.alien.position if self.dialogue.who == name else None)
         start_x, start_y = self.alien.position
         self.alien_list.update()
         self.alien.update_animation(delta_time)
         # лес и стволы: по осям порознь, чтобы вдоль кромки скользить, а не застревать
         feet = self.alien.bottom - self.alien.center_y + 4
         x, y = self.alien.position
-        if not self.forest.free(x, y + feet):
-            if self.forest.free(x, start_y + feet):
+        if not self.walkable(x, y + feet):
+            if self.walkable(x, start_y + feet):
                 self.alien.center_y = start_y
-            elif self.forest.free(start_x, y + feet):
+            elif self.walkable(start_x, y + feet):
                 self.alien.center_x = start_x
             else:
                 self.alien.position = start_x, start_y
@@ -190,20 +282,7 @@ class GameView(WorldView):
         if self.alien.center_x > 5230 and 110 <= self.alien.center_y <= 420:
             self.window.switch_view("city")
 
-        # Проверка расстояния до Ness для диалога
-        distance_to_ness = arcade.get_distance_between_sprites(self.alien, self.ness)
-        if not hasattr(self, 'dialogue_active'):
-            self.dialogue_active = False
-            self.dialogue_text = ""
-
-        if distance_to_ness < 150 and not self.dialogue_active:
-            self.dialogue_active = True
-            self.dialogue_text = "Вроде приземлились... Мы немножко обустроили тут территорию, осталось подобрать маскировку."
-        elif distance_to_ness >= 150 and self.dialogue_active:
-            self.dialogue_active = False
-            self.dialogue_text = ""
-            self.show_arrow = True
-            self.arrow.alpha = 255
+        self.update_talk(delta_time)
 
         # коллизия с spaceship
         if arcade.check_for_collision_with_list(self.alien, self.buildings_list):
@@ -244,12 +323,16 @@ class GameView(WorldView):
         if key == arcade.key.Q and self.paused:
             self.save_game()
             self.window.switch_view("menu")
+        elif self.hub.open and not self.paused:
+            self.hub.key(key)
         elif key == arcade.key.ESCAPE:
             self.paused = not self.paused
 
 
         elif key == arcade.key.P:
             self.delete_save()
+        elif key == arcade.key.E and not self.paused:
+            self.interact()
 
         elif key == arcade.key.LEFT or key == arcade.key.A:
             self.left_pressed = True

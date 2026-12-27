@@ -9,6 +9,7 @@ import random
 import arcade
 from PIL import Image
 
+from src.forest import PATHS
 from src.pixel import WORLD_SCALE
 
 
@@ -28,13 +29,16 @@ def positions(center, keep_clear):
                 break
             angle, r = rng.uniform(0, math.tau), radius * math.sqrt(rng.uniform(0.04, 1))
             place(cx + r * math.cos(angle), cy + r * math.sin(angle), 520)
-    for road in (0, 120, 240):
-        dx, dy = math.cos(math.radians(road)), math.sin(math.radians(road))
-        distance = 2200 + rng.uniform(0, 400)
-        while distance < 4600:
-            side = rng.choice((-1, 1)) * rng.uniform(90, 300)
-            place(cx + dx * distance - dy * side, cy + dy * distance + dx * side)
-            distance += rng.uniform(900, 1500)
+    for path in PATHS:  # вдоль троп, то с одной стороны, то с другой
+        travelled, next_at = 0.0, rng.uniform(300, 700)
+        for (ax, ay, half), (bx, by, _) in zip(path, path[1:]):
+            step = math.hypot(bx - ax, by - ay)
+            travelled += step
+            far = math.dist((bx, by), center)
+            if step and 2200 < far < 4600 and travelled >= next_at:
+                side = rng.choice((-1, 1)) * half * rng.uniform(0.35, 0.75)
+                place(bx - (by - ay) / step * side, by + (bx - ax) / step * side)
+                next_at = travelled + rng.uniform(800, 1300)
     return points
 
 

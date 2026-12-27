@@ -94,17 +94,22 @@ class Subtitles:
             for word, bold, _, x, _ in row:
                 self.ink.append((word, 9 + x, top - 14 - 11 * n, bold))
 
-    def draw(self, line, who, time, w):
+    def draw(self, line, who, time, w, ceiling=None, indent=0):
+        """Панель у нижнего края; с ceiling (высота холста) — у верхнего.
+
+        indent — место слева под портрет; возвращает левый нижний угол панели."""
         letters = prologue.runs(line)
         shown = sum(1 for when in prologue.timings(line)[0] if when <= time)
-        width = min(w - 8, self.WIDTH)
+        width = min(w - 8 - indent, self.WIDTH)
         rows = self.layout(letters, width - 16)
         height = 10 + 10 * max(2, len(rows))
-        left, top = round(w / 2 - width / 2), height + 4
-        pixel_panel(w // 2, 4 + height // 2, width, height, PANEL, EDGE, cut=4)
-        if who == prologue.COMPUTER:  # подпись вкладкой над панелью
+        base = 4 if ceiling is None else ceiling - height - 14
+        left, top = round(w / 2 - (width - indent) / 2), height + base
+        pixel_panel(left + width // 2, base + height // 2, width, height, PANEL, EDGE, cut=4)
+        name = prologue.NAMES.get(who) or ("Вы" if indent else None)  # в прологе герой без подписи
+        if name:  # подпись вкладкой над панелью
             pixel_panel(left + 34, top + 4, 62, 11, PANEL, EDGE)
-            self.ink.append(("компьютер", left + 12, top + 4, True))
+            self.ink.append((name, left + 12, top + 4, True))
         for n, row in enumerate(rows):
             y = top - 10 - 10 * n
             for word, bold, under, x, start in row:
@@ -114,6 +119,7 @@ class Subtitles:
                 self.ink.append((part, left + 8 + x, y, bold))
                 if under:
                     arcade.draw_lbwh_rectangle_filled(left + 8 + x, y - 6, self.width(part, bold), 1, ACCENT)
+        return left, base
 
 
 class Cutscene(arcade.View):
@@ -137,7 +143,7 @@ class Cutscene(arcade.View):
         self.earth = Earth(self.window.ctx)
         self.subtitles = Subtitles()
         # свой холст: пиксель в полтора раза крупнее игрового, иначе текст читается плохо
-        self.panel_canvas = Canvas(self.window, rows=ROWS * 2 // 3)
+        self.panel_canvas = Canvas(self.window, rows=ROWS * 2 // 3, step=Subtitles.FINE)
         self.letter_canvas = Canvas(self.window, rows=ROWS * 2 // 3 * Subtitles.FINE)
         self.sounds = {name: arcade.load_sound(f"{VOICE}{name}.wav") for name in
                        ["alarm", "hum", "spruce", "tower", "land", "hatch", *(f"{shot}_{n}" for shot, (_, lines) in prologue.SCRIPT.items()
