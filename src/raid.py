@@ -12,7 +12,8 @@ import arcade
 from src.city import BUILDINGS
 
 MARCH = ("march", "inside", "dressed")  # команда в пути, не у стенда
-DISGUISED = ("dressed", "raided")
+DISGUISED = ("dressed", "raided", "module", "cloak", "fragment", "bike", "found", "sneak", "lookout", "enter",
+             "charge", "return", "charged")
 DOOR = next((x - 80, y - 45) for name, x, y in BUILDINGS if name == "shop")  # у двери «Жакетов»
 NEAR_DOOR, GATHERED = 170, 520
 LOCK_TIME = 2.6
@@ -56,7 +57,7 @@ class Follower:
         self.joined, self.travel, self.still, self.way = False, 0.0, 0.0, 1
 
     def update(self, delta_time, target):
-        x, y = self.sprite.center_x, self.sprite.bottom
+        x, y = self.walker.feet()
         dx, dy = target[0] - x, target[1] - y
         distance = math.hypot(dx, dy)
         if distance > 1500:                       # потерялся (после загрузки): сразу на место

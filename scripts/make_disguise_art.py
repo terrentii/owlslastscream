@@ -7,6 +7,8 @@ import os
 
 from PIL import Image, ImageDraw
 
+from scripts.make_crew_art import moves
+
 PERSONS = "resources/persons/"
 OUT = PERSONS + "disguise/"
 INK = (8, 6, 16, 255)
@@ -105,77 +107,59 @@ def crew(name):
             roomy.paste(image, (0, 6))
             image = sor_extras(roomy)
         image.save(f"{OUT}{name}_{key}.png")
+        if key == "idle":
+            for move, frame in moves(name, image, 6 if name == "sor" else 0).items():
+                frame.save(f"{OUT}{name}_fidget_{move}.png")
 
 
-HOOD, HOOD_DARK, HOOD_LIGHT = (74, 14, 14, 255), (48, 6, 8, 255), (104, 26, 22, 255)
-FUR, FUR_DARK = (206, 190, 158, 255), (136, 116, 96, 255)    # меховая опушка: по ней капюшон и читается
-# точки (вбок от середины головы, вниз от макушки): контур, проём для лица и складка
-FRONT = dict(
-    shape=[(0, -6), (4, -5), (8, -2), (10, 3), (10, 11), (9, 16), (12, 20), (6, 22), (-6, 22), (-12, 20),
-           (-9, 16), (-10, 11), (-10, 3), (-8, -2), (-4, -5)],
-    face=[(-3, 1), (3, 1), (6, 4), (6, 11), (4, 15), (1, 17), (-1, 17), (-4, 15), (-6, 11), (-6, 4)],
-    fold=[(0, -5), (0, -1)])
-SIDE = dict(  # смотрит вправо: острый верх свисает назад, козырёк выступает вперёд
-    shape=[(8, -2), (5, -5), (-1, -6), (-7, -4), (-10, 0), (-14, 7), (-10, 8), (-10, 14), (-12, 20),
-           (-4, 22), (5, 21), (7, 17), (4, 14), (9, 1)],
-    face=[(8, -1), (2, 1), (-1, 5), (-1, 10), (1, 14), (5, 17), (12, 17), (12, -1)],
-    fold=[(-13, 7), (-7, 2), (-5, -3)])
+def head_at(image):
+    """(середина головы, макушка): по ним капюшон едет вместе с головой."""
+    top = image.getbbox()[1]
+    xs = [x for x in range(image.width) if image.getpixel((x, top + 8))[3]]
+    return (min(xs) + max(xs)) // 2, top
 
 
-def hood(image, raised, side=0):
-    """Капюшон на герое: raised 0..1 — насколько поднят; side: 0 лицом, 1 вправо, -1 влево."""
-    if raised <= 0:
-        return image
-    _, top, _, _ = image.getbbox()
-    px = image.load()
-    head = [x for x in range(image.width) if px[x, top + 8][3]]
-    middle, low = (min(head) + max(head)) / 2, top + 20
-    way = -1 if side < 0 else 1
-    plan = SIDE if side else FRONT
+def drawn(name, base):
+    """Капюшон автора: то, что нарисовано в hand/{name}.png поверх кадра base. None, если пусто."""
+    path = f"{OUT}hand/{name}.png"
+    if not os.path.exists(path):
+        return None
+    art = Image.open(path).convert("RGBA")
+    layer = Image.new("RGBA", art.size)
+    layer.putdata([a if a != b and a[3] else (0, 0, 0, 0) for a, b in zip(art.getdata(), base.getdata())])
+    return (layer, head_at(base)) if layer.getbbox() else None
 
-    def at(points):  # поднимаясь, капюшон растёт от воротника вверх
-        return [(round(middle + way * x), round(low + (top + y - low) * raised)) for x, y in points]
 
-    size = image.size
-    shape, face = Image.new("L", size), Image.new("L", size)
-    ImageDraw.Draw(shape).polygon(at(plan["shape"]), fill=255)
-    ImageDraw.Draw(face).polygon(at(plan["face"]), fill=255)
-    cover = Image.new("RGBA", size)
-    draw = ImageDraw.Draw(cover)
-    draw.polygon(at(plan["shape"]), fill=HOOD, outline=INK)
-    draw.line(at(plan["fold"]), fill=HOOD_DARK, width=1)
-    if side:
-        draw.line(at([(-6, -3), (-1, -4), (4, -3)]), fill=HOOD_LIGHT)
-        draw.line(at([(-9, 15), (-2, 18), (4, 19)]), fill=HOOD_DARK)
-    else:
-        draw.line(at([(-7, -1), (-4, -4), (-1, -4)]), fill=HOOD_LIGHT)
-        draw.line(at([(-9, 17), (-4, 20), (4, 20), (9, 17)]), fill=HOOD_DARK)
-    pix, inside, hooded = cover.load(), face.load(), shape.load()
-    width, height = size
-    near = lambda x, y, r: any(0 <= x + i < width and 0 <= y + j < height and inside[x + i, y + j]
-                               for i in range(-r, r + 1) for j in range(-r, r + 1) if abs(i) + abs(j) <= r)
-    for y in range(height):
-        for x in range(width):
-            if inside[x, y]:
-                pix[x, y] = (0, 0, 0, 0)
-            elif hooded[x, y] and near(x, y, 2):  # опушка вокруг проёма, клочками
-                pix[x, y] = FUR if near(x, y, 1) and (x * 3 + y * 5) % 7 else FUR_DARK
+def put(image, art, mirror=False):
+    """Переносит нарисованный капюшон на другой кадр."""
+    layer, (x0, y0) = art
+    if mirror:
+        layer, x0 = layer.transpose(Image.FLIP_LEFT_RIGHT), layer.width - 1 - x0
+    x, y = head_at(image)
+    moved = Image.new("RGBA", image.size)
+    moved.paste(layer, (x - x0, y - y0))
     out = image.copy()
-    spots = out.load()
-    for y in range(height):  # в проёме, где нет головы, темно
-        for x in range(width):
-            if inside[x, y] and hooded[x, y] and not spots[x, y][3]:
-                spots[x, y] = (20, 4, 8, 255)
-    out.alpha_composite(cover)
-    brow = round(low + (top + 3 - low) * raised)
-    for y in range(max(0, brow - 2), brow + 2):  # тень от козырька на лице
-        for x in range(width):
-            if inside[x, y] and out.getpixel((x, y))[3]:
-                r, g, b_, alpha = out.getpixel((x, y))
-                out.putpixel((x, y), (r * 6 // 10, g * 6 // 10, b_ * 6 // 10, alpha))
-    if raised < 0.8:  # пока капюшон только поднимают, он за головой
-        head_only = image.crop((0, 0, width, top + 17))
-        out.alpha_composite(head_only)
+    out.alpha_composite(moved)
+    return out
+
+
+RAISE = (1.5, 0.4), (1.45, 0.75), (1.3, 1.2)  # натягивание: (во сколько раз шире, выше) нарисованного
+
+
+def raising(stand, art, wide, tall):
+    """Капюшон поднимают из-за спины: он за головой и шире неё, потом садится на макушку."""
+    layer = art[0]
+    left, top, right, bottom = layer.getbbox()
+    cloth = layer.crop((left, top, right, bottom))
+    cloth.putdata([p if p[1] <= p[0] + 20 else (0, 0, 0, 0) for p in cloth.getdata()])  # без пикселей лица
+    width, height = round((right - left) * wide), round((bottom - top) * tall)
+    out = Image.new("RGBA", stand.size)
+    out.paste(cloth.resize((width, height), Image.NEAREST), ((left + right - width) // 2, bottom - height))
+    head = stand.crop((0, 0, stand.width, stand.getbbox()[1] + 17))
+    out.alpha_composite(head)                                   # голова перед капюшоном
+    under = stand.copy()
+    under.paste((0, 0, 0, 0), (0, 0, stand.width, head.height))
+    out.alpha_composite(under)                                  # и куртка тоже
     return out
 
 
@@ -212,13 +196,19 @@ def hero():
     suit = "alien_in_spacesuit/light/"
     stand = jacket(load("steady_alien_spacesuit_right-export.png"))
     stand.save(f"{OUT}hero_idle.png")
+    bases = {"right": jacket(load(f"{suit}run1.png")), "left": jacket(load(f"{suit}left1.png"))}
     for n in range(1, 19):
-        for way, name, side in (("right", f"run{n}", 1), ("left", f"left{n}", -1)):
+        for way, name in (("right", f"run{n}"), ("left", f"left{n}")):
             image = jacket(load(f"{suit}{name}.png"))
             image.save(f"{OUT}hero_{way}{n - 1}.png")
-            hood(image, 1.0, side).save(f"{OUT}hero_hood{way}{n - 1}.png")
-    for step, raised in enumerate((0.4, 0.65, 0.85, 1.0)):
-        hood(stand, raised).save(f"{OUT}hero_hood{step}.png")
+            own, mirror = drawn(f"hood_{way}", bases[way]), False
+            if not own and way == "left":
+                own, mirror = drawn("hood_right", bases["right"]), True
+            put(image, own, mirror).save(f"{OUT}hero_hood{way}{n - 1}.png")
+    front = drawn("hood_front", stand)
+    for step, (wide, tall) in enumerate(RAISE):
+        raising(stand, front, wide, tall).save(f"{OUT}hero_hood{step}.png")
+    put(stand, front).save(f"{OUT}hero_hood3.png")
 
 
 def main():

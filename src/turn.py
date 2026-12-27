@@ -27,9 +27,10 @@ class Turner:
         """Виды поворота в людском."""
         path = f"resources/persons/disguise/{name}_"
         frames = {key: arcade.load_texture(f"{path}{key}.png") for key in set(POSES.values())}
-        self.front = self.fidget.rest = arcade.load_texture(f"{path}idle.png")
+        self.front = arcade.load_texture(f"{path}idle.png")
+        self.fidget.load(f"{path}fidget_", self.front)
+        self.fidget.queue = []
         self.textures = {step: frames[key] for step, key in POSES.items()} | {0: self.front}
-        self.fidget.steps = [(self.front, seconds) for _, seconds in self.fidget.steps]
         self.step = 0
 
     def update(self, delta_time, look_at=None):

@@ -327,7 +327,8 @@ from src.raid import DOOR, Party
 from src.shop import ENTRY, HALL, ITEMS, STAIRS, STORE, WARDROBE, Shop
 
 mates = {n: arcade.Sprite("resources/persons/disguise/ness_idle.png", scale=3) for n in ("urk", "sor", "ness")}
-walkers = {n: type("W", (), {"frames": {1: [m.texture], -1: [m.texture]}, "front": m.texture, "rate": 10})()
+walkers = {n: type("W", (), {"frames": {1: [m.texture], -1: [m.texture]}, "front": m.texture, "rate": 10,
+                             "feet": lambda self, m=m: (m.center_x, m.center_y - m.height / 2)})()
            for n, m in mates.items()}
 party = Party(type("C", (), {"sprites": mates, "walkers": walkers})(), lambda x, y: True)
 for n in range(600):
@@ -411,3 +412,81 @@ for _ in range(int(SCAN_TIME * 10) + 2):
     scan.update(0.1, False)
 assert scan.step == "map"
 print("OK scan")
+
+# дрон-питомец: следует, стоит на точке, прячется, маскируется, сам летает на зарядку
+from src.pet import BATTERY, CLOAK_COOLDOWN, CLOAK_TIME, CRITICAL, TRIP, Pet
+
+
+def fly(pet, seconds, hero=(0.0, 0.0)):
+    for _ in range(int(seconds * 20)):
+        pet.update(0.05, hero)
+
+
+pet = Pet((0.0, 0.0))
+fly(pet, 3)
+assert pet.attached and pet.gives_away and pet.sees()
+pet.send((2000.0, 500.0))
+fly(pet, 8)
+assert (pet.x, pet.y) == (2000.0, 500.0) and not pet.gives_away
+pet.high = True
+fly(pet, 3)
+assert pet.hidden and not pet.spotted and not pet.sees()
+pet.high = False
+seen = pet.spotted or 700
+before = pet.battery
+pet.toggle_cloak()
+fly(pet, 10)
+assert pet.cloaked and 0 < pet.spotted < 700 and before - pet.battery > 25
+fly(pet, CLOAK_TIME)
+assert not pet.cloaked and pet.cooldown > CLOAK_COOLDOWN - 15
+pet.toggle_cloak()
+assert not pet.cloaked
+pet.battery = CRITICAL + 0.5
+fly(pet, 1)
+assert pet.away is not None
+fly(pet, TRIP)
+assert pet.away is None and pet.battery > BATTERY - 2 and (pet.x, pet.y) == (2000.0, 500.0)
+assert Pet((0, 0), pet.state()).post == (2000.0, 500.0)
+print("OK pet")
+
+# свободный полёт: без задания, заряд тратится, дрон остаётся где отпустили
+free = Flight((0, 0), ("shop",) * NEEDED, free=True)
+assert free.step == "free" and not free.done and free.climbed
+pet = Pet((0.0, 0.0))
+assert not pet.piloted(100) and pet.battery == BATTERY - 100
+assert pet.piloted(BATTERY)
+pet.landed_from_pilot((900.0, 800.0, 400.0), False)
+assert pet.post == (900.0, 800.0)
+pet.toggle_cloak()
+pet.uncloak()
+assert not pet.cloaked and pet.cooldown == CLOAK_COOLDOWN
+print("OK fpv")
+
+block = Flight((0, 0), free=True, obstacles=[(0, 600, 100, 100, 200)])
+block.yaw, block.z = 1.5707963, 100
+for _ in range(60):
+    block.update(0.05, ahead=1)
+assert block.y < 600 - 100 and not block.crashed, block.y
+block.x, block.y, block.z, block.speed = 0, 600, 400, [0.0, 0.0, 0.0]
+for _ in range(60):
+    block.update(0.05, up=-1)
+assert (block.x, block.y) == (0, 600) and block.z > 200, block.z
+print("OK obstacles")
+
+from src import station
+from src.city import LAMPS
+from src.mission import ROUTE
+
+here = station.Station()
+assert not here.free(*station.WICKET) and not here.free(*station.HOLE)
+here.set(wicket=True)
+assert here.free(*station.WICKET) and not here.free(*station.HOLE)
+here.set(hole=True)
+assert here.free(*station.HOLE) and not here.free(*station.WICKET)
+# Урк идёт тенями: весь путь мимо фонарей (свет замечают в 0,6 радиуса лампы)
+for (ax, ay), (bx, by) in zip(ROUTE, ROUTE[1:]):
+    for n in range(21):
+        point = ax + (bx - ax) * n / 20, ay + (by - ay) * n / 20
+        assert all(math.dist(point, lamp) > 372 for lamp in LAMPS), point
+print("OK station")
+

@@ -1,17 +1,20 @@
 import arcade
 from src.animals import Wildlife
 from src.city import CITY_EDGE, SPAN, Town, open_depth
-from src.drone import DroneView
+from src.drone import takeoff
 from src.flight import NEEDED
 from src.dialogue import LINES, READY, TALK_RANGE, WARN, Dialogue
 from src.camps import MISSION, TECH, URK_PLACE, Camps
-from src.crew import PAD, TO_WARN, Crew
+from src.crew import LANDING, PAD, TO_WARN, Crew
 from src.forest import Forest, clear_depth
+from src import help
 from src.hub import Hub
 from src.idle import Fidget
 from src.lamps import make_lamps, positions
 from src.light import Light
 from src.minimap import Minimap
+from src.mission import BIKE_LINES, GO_LINES, SOR_LINES, STAGES, Mission
+from src.pet import BATTERY, CLOAK_COOLDOWN, CLOAK_TIME, Pet
 from src.pixel import WORLD_SCALE
 from src.quest import SIGNAL_PLACE, MapQuest
 from src.raid import DISGUISED, DOOR, MARCH, SCAN_AT, SCAN_LINES, SCAN_TIME, Party, Scan
@@ -31,6 +34,13 @@ BOOST, BOOST_TIME = 1.8, 5.0
 HOOD_TIME, HOOD_SPEED = 0.45, 0.6   # сколько надевается капюшон и как замедляет
 LAUNCH_TIME = 1.4
 DRONE = ("drone", "scouted")  # стадии, когда пульт работает
+PET = ("module", "cloak", *STAGES)  # стадии, когда дрон — питомец
+CLOAKING = ("cloak", *STAGES)       # и когда у него есть маскировка
+MODULE_LINES = [("hero", "Модуль управления снят с **пульта** и закреплён на костюме. Теперь дрон слушается меня."),
+                ("hero", "Держать **M** — карта, клик — лететь туда. **X** — ко мне, **R/F** — выше и ниже, "
+                         "**B** — на зарядку.")]
+CLOAK_LINES = [("urk", "Держи. Прицепил дрону искажатель: воздух вокруг дрожит, и его почти не видно."),
+               ("urk", "Почти. И батарею ест, и остывать ему надо. Кнопка **C**.")]
 
 
 class GameView(WorldView):
@@ -51,6 +61,7 @@ class GameView(WorldView):
         self.quest = MapQuest(self)
         self.dialogue = Dialogue(window)
         self.hub = Hub(window, self.quest)
+        self.hub.game = self
 
         tile = arcade.load_texture('resources/pixel/snow.png')
         self.bg_list = arcade.SpriteList()
@@ -125,6 +136,9 @@ class GameView(WorldView):
         self.world3d = None  # мир для дрона строится при первом взлёте
         self.party = Party(self.crew, self.walkable)
         self.scan = None  # идёт ли съёмка местности
+        self.e_held = False  # E держат: тихо открывают калитку
+        self.pet, self.mapping = None, False  # дрон-питомец и открыта ли карта команд
+        self.helping = False  # зажат Tab: список клавиш
         self.disguised, self.hood, self.hooding = False, False, 0.0
         self.hood_frames = [arcade.load_texture(f"resources/persons/disguise/hero_hood{n}.png") for n in range(4)]
 
@@ -147,6 +161,7 @@ class GameView(WorldView):
         self.wildlife = Wildlife(self.forest, self.camps.free)
         self.minimap = Minimap(window.ctx, [("ship", (0, 0)), ("tech", TECH), ("mission", MISSION),
                                         ("signal", SIGNAL_PLACE)])
+        self.mission = Mission(self)  # зарядка мотоцикла на подстанции
         self.clock = 0.0
         self.torch_lights = [Light(lamp.center_x, lamp.bottom, lamp.height * 0.85) for lamp in self.torch_list]
         self.lighting.lights = [*self.torch_lights, *self.camps.lights, *self.town.lights]
@@ -177,6 +192,7 @@ class GameView(WorldView):
         self.bg_list.draw(pixelated=True)
         self.camps.ground.draw(pixelated=True)
         self.town.ground.draw(pixelated=True)
+        self.mission.draw_ground()
         (left, bottom), (width, height) = self._frame()
         right, top = left + width * WORLD_SCALE, bottom + height * WORLD_SCALE
         trees = self.forest.visible(left, bottom, right, top)
@@ -185,7 +201,7 @@ class GameView(WorldView):
         # всё стоящее по порядку от дальнего к ближнему; кто ниже героя, тот перед ним
         things = [t for t in (self.spaceship, self.ness, self.sor, self.urk, self.sign, *animals, *self.torch_list,
                               *self.camps.props.values(), *(p for p in self.town.props if p.visible),
-                              *self.crew.things(self.quest.stage))
+                              *self.crew.things(self.quest.stage), *self.mission.things())
                   if left - 900 < t.center_x < right + 900 and bottom - 900 < t.center_y < top + 900]
         base = lambda t: getattr(t, "ground", t.bottom)  # летящий дрон встаёт в очередь по земле под ним
         things = sorted(trees + things, key=lambda t: -base(t))
@@ -195,12 +211,17 @@ class GameView(WorldView):
         canvas.layer("front")
         hero = ((self.alien.center_x - left) / WORLD_SCALE, (self.alien.center_y - bottom) / WORLD_SCALE, 34.0)
         self.draw_figures(*(t for t in things if base(t) < feet), fade=(self.spaceship, *self.town.buildings), hole=hero)
+        self.camera.use()           # после света вернуть свой холст и смешивание слоя
+        canvas._layer_blend()
+        self.crew.touchdown.draw()  # снег из-под садящегося дрона — в воздухе, поверх всего
 
     def movers(self):
         """Кто сейчас идёт или летит рядом: им нельзя дрожать относительно героя."""
         found = [s for name, s in self.crew.sprites.items()
-                 if self.quest.stage in MARCH or self.crew.walking(name)]
-        if self.crew.guard or self.crew.returning:
+                 if self.quest.stage in MARCH or self.crew.walking(name)
+                 or name in self.crew.held and self.mission.moving]
+        found += self.mission.things()
+        if self.crew.guard or self.crew.returning or self.pet and self.pet.attached:
             found.append(self.crew.drone)
         return found
 
@@ -234,7 +255,8 @@ class GameView(WorldView):
         if self.quest.stage in MARCH:  # на ходу не болтаем: реплики и так звучат
             return None
         distance, name = min(((arcade.get_distance_between_sprites(self.alien, turner.sprite), name)
-                              for name, turner in self.turners.items() if not self.crew.walking(name)),
+                              for name, turner in self.turners.items() if not self.crew.walking(name)
+                              and (name not in self.crew.held or self.dialogue.who == name)),
                              default=(math.inf, None))
         return name if distance < TALK_RANGE else None
 
@@ -249,6 +271,8 @@ class GameView(WorldView):
             self.dialogue.advance()
             if not self.dialogue.who:
                 self.after_talk(who)
+        elif self.mission.interact(self.feet):
+            pass
         elif who := self.partner():
             lines = self.ness_lines() if who == "ness" else self.crew_lines(who)
             self.dialogue.above = self.turners[who].sprite.center_y < self.alien.center_y - 40
@@ -259,9 +283,19 @@ class GameView(WorldView):
             self.quest.move_on("march")  # дрон уходит сторожить сам, команда выдвигается
             self.party.trail = []
             self.party.say("sor", "Дрон молчит — значит, чисто. Пошли.")
+        elif self.quest.stage == "raided" and self.crew.near_pad(self.alien.position):
+            self.quest.move_on("module")
+            self.dialogue.above = False
+            self.dialogue.open("hero", MODULE_LINES)
         elif self.quest.stage in DRONE and self.crew.near_pad(self.alien.position):
             if not self.launching:
                 self.crew.flying, self.launching = True, LAUNCH_TIME
+        elif self.pet and self.crew.near_pad(self.alien.position):
+            if self.pet.away is None:  # встать за пульт и лететь самому
+                self.left_pressed = self.right_pressed = self.up_pressed = self.down_pressed = False
+                self.mapping = self.helping = False
+                self.save_game()
+                takeoff(self, PAD, pet=self.pet)
         elif self.quest.near(self.alien.position):
             self.hub.show()
             self.left_pressed = self.right_pressed = self.up_pressed = self.down_pressed = False
@@ -273,6 +307,17 @@ class GameView(WorldView):
                 self.quest.warn(who)
                 return WARN[who]
             return [(who, "Иду-иду.")]
+        for stage, name, after, lines in (("cloak", "sor", "fragment", SOR_LINES),
+                                          ("fragment", "urk", "bike", BIKE_LINES),
+                                          ("found", "urk", "sneak", GO_LINES)):
+            if self.quest.stage == stage and who == name:
+                self.quest.move_on(after)
+                return lines
+        if self.quest.stage == "bike" and who == "urk":
+            return [("urk", "**Компьютер**, вкладка «Разведка». Ищи, где у них ток.")]
+        if who == "urk" and self.quest.stage == "module":
+            self.quest.move_on("cloak")
+            return CLOAK_LINES
         return READY[who] if self.quest.stage in DRONE else LINES[who]
 
     def ness_lines(self):
@@ -299,6 +344,11 @@ class GameView(WorldView):
     def on_mouse_press(self, x, y, button, modifiers):
         if self.hub.open and not self.paused and button == arcade.MOUSE_BUTTON_LEFT:
             self.hub.mouse(x, y, pressed=True)
+        elif self.mapping and self.pet and not self.paused and button == arcade.MOUSE_BUTTON_LEFT:
+            canvas = self.window.pixels
+            point = self.minimap.world_at(*canvas.size, self.alien.center_x >= CITY_EDGE, *canvas.to_canvas(x, y))
+            if point:
+                self.pet.send(point)
 
     def deliver(self, photos):
         """Дрон дома: снимки переписаны."""
@@ -324,6 +374,11 @@ class GameView(WorldView):
                 air["at"] = list(self.crew.returning)
         if air["landed"] and self.crew.near_pad(self.alien.position):
             self.deliver(air["photos"])
+
+    def send_back(self, point):
+        """Чуть не попались: назад в тень."""
+        self.alien.position = point[0], point[1] + self.alien.height / 2
+        self.e_held = False
 
     @property
     def feet(self):
@@ -376,6 +431,58 @@ class GameView(WorldView):
             self.window.switch_view("shop")
             return True
         return False
+
+    def update_pet(self, delta_time):
+        if self.quest.stage not in PET:
+            self.pet, self.crew.pet, self.mapping = None, None, False
+            return
+        if not self.pet:
+            self.pet = self.crew.pet = Pet(LANDING, self.story_phases.get("pet"), self.capacity)
+        if self.pet.capacity != self.capacity:       # доработали банку: ставим уже заряженную
+            self.pet.capacity = self.pet.battery = self.capacity
+        self.pet.update(delta_time, self.feet)
+        self.story_phases["pet"] = self.pet.state()
+
+    @property
+    def capacity(self):
+        return BATTERY * 1.5 if "battery" in self.story_phases.get("mods", ()) else BATTERY
+
+    def command_pet(self, key):
+        """Кнопки дрона. True — нажатие было для него."""
+        pet, k = self.pet, arcade.key
+        if not pet or key not in (k.M, k.X, k.R, k.F, k.B, k.C, k.V):
+            return False
+        if key == k.M:
+            self.mapping = True
+        elif key == k.X:
+            pet.follow()
+        elif key in (k.R, k.F) and pet.away is None:
+            pet.high = key == k.R
+        elif key == k.B:
+            pet.recharge()
+        elif key == k.C and self.quest.stage in CLOAKING:
+            pet.toggle_cloak()
+        elif key == k.V:
+            pet.uncloak()
+        return True
+
+    def draw_pet(self, w, h):
+        """Дрон в левом нижнем углу: где он, заряд; тонкая черта под зарядом — маскировка или её КД."""
+        pet = self.pet
+        where = "заряжается" if pet.charging else "на зарядку" if pet.away is not None and pet.away < pet.leg \
+            else "возврат" if pet.away is not None else "высоко" if pet.high else \
+            "на точке" if pet.post else "за вами"
+        pixel_panel(31, 26, 54, 20, PANEL, EDGE)
+        pixel_text(where, 31, 29, (255, 160, 130, 255) if pet.gives_away else TEXT).draw()  # рыжим: выдаёт вас
+        for i in range(10):
+            color = (118, 235, 190, 255) if pet.battery > 120 else (255, 190, 90, 255)
+            arcade.draw_lbwh_rectangle_filled(12 + i * 4, 21, 3, 3,
+                                              color if i < pet.battery / pet.capacity * 10 else (40, 70, 86, 255))
+        if pet.cloaked:
+            arcade.draw_lbwh_rectangle_filled(12, 19, round(39 * pet.cloak_left / CLOAK_TIME), 1, (150, 220, 255, 255))
+        elif pet.cooldown:
+            arcade.draw_lbwh_rectangle_filled(12, 19, round(39 * (1 - pet.cooldown / CLOAK_COOLDOWN)), 1,
+                                              (110, 120, 140, 255))
 
     def update_scan(self, delta_time):
         """У таблички «Кола» все встают, пока дрон снимает местность и собирается карта."""
@@ -443,8 +550,8 @@ class GameView(WorldView):
         elif self.quest.stage == "dressed":
             pixel_panel(66, h - 13, 124, 15, PANEL, EDGE)
             pixel_text("Домой, к стенду", 66, h - 13, TEXT).draw()
-        if self.disguised:
-            pixel_text("H — снять капюшон" if self.hood else "H — надеть капюшон", w - 46, 8, EDGE).draw()
+        self.mission.draw_hud(w, h, self.alien.position)
+        pixel_text("Tab — клавиши", w - 34, 8, EDGE).draw()
         if self.quest.stage == "gather":
             done = sum(name in self.quest.warned for name in TO_WARN)
             text = f"Предупредить экипаж: {done}/{len(TO_WARN)}" if done < len(TO_WARN) else "Все идут к стенду"
@@ -473,6 +580,8 @@ class GameView(WorldView):
             self.minimap.frame(w, h)
         elif self.quest.mapped:
             self.minimap.lost(w, h, self.clock)
+        if self.pet:
+            self.draw_pet(w, h)
         self.quest.draw(w, h, self.alien.position)
         prompt = None
         if not (self.dialogue.who or self.hub.open or self.quest.notice or self.launching or self.scan):
@@ -480,12 +589,20 @@ class GameView(WorldView):
                 and self.party.lock is None else \
                 "E — дрон на автономный" if self.quest.stage == "raid" and self.crew.near_pad(self.alien.position) else \
                 "E — поговорить" if self.partner() else \
+                "E — взять модуль управления" if self.quest.stage == "raided" \
+                and self.crew.near_pad(self.alien.position) else \
                 ("E — перехватить дрон" if self.crew.returning else "E — запустить дрон") \
                 if self.quest.stage in DRONE and self.crew.near_pad(self.alien.position) else \
+                ("Дрон на зарядке" if self.pet.away is not None else "E — лететь на дроне (FPV)") \
+                if self.pet and self.crew.near_pad(self.alien.position) else \
                 "E — компьютер" if self.quest.near(self.alien.position) else None
+        if not (self.dialogue.who or self.hub.open or self.mission.menu is not None):
+            prompt = self.mission.prompt(self.feet) or prompt
         if prompt:
-            pixel_panel(w // 2, 24, 108, 15, PANEL, EDGE)
-            pixel_text(prompt, w // 2, 24, TEXT).draw()
+            pixel_panel(w // 2 + 20, 24, 136, 15, PANEL, EDGE)
+            pixel_text(prompt, w // 2 + 20, 24, TEXT).draw()
+        if self.helping:
+            help.draw(w, h)
 
     def draw_overlay(self, canvas):
         if self.paused:
@@ -493,13 +610,19 @@ class GameView(WorldView):
         if self.hub.open:
             self.hub.draw()
             return
+        if self.helping:  # список клавиш на холсте: окошки поверх холста его бы закрыли
+            return
         if self.scanned and not (self.scan and self.scan.step == "map"):
             draw = self.minimap.draw_city if self.alien.center_x >= CITY_EDGE else self.minimap.draw
-            draw(canvas, self.alien.position, self.clock)
+            draw(canvas, self.alien.position, self.clock, self.pet)
         self.dialogue.draw()
         if self.scan and self.scan.step == "map":  # поверх всех панелей и реплик
             canvas.screen_camera.use()
             self.minimap.big(*canvas.size, self.alien.position, self.clock)
+        if self.mapping and self.pet:
+            canvas.screen_camera.use()
+            self.minimap.command(*canvas.size, self.alien.center_x >= CITY_EDGE, self.alien.position, self.pet,
+                                 self.clock)
 
     def on_update(self, delta_time):
         if self.paused:
@@ -535,16 +658,21 @@ class GameView(WorldView):
                 self.save_game()
                 air = self.story_phases.pop("drone_air", None)
                 self.crew.returning = None
-                self.window.views["drone"] = DroneView(self.window, self, PAD,
-                                                       air if air and not air["landed"] else None)
-                self.window.switch_view("drone")
+                takeoff(self, PAD, air if air and not air["landed"] else None)
                 return
         if self.hood or self.hooding:  # в капюшоне не разбежишься; пока надевает — стоит
             k = 0.0 if self.hooding else HOOD_SPEED
             self.alien.change_x *= k
             self.alien.change_y *= k
         self.quest.update(delta_time)
+        self.hub.update(delta_time)
+        self.crew.held = {"urk"} if self.mission.holds else set()
+        self.mission.update(delta_time, self.feet, self.e_held)
+        self.minimap.mark(bool(self.story_phases.get("station")),
+                          ("alert" if self.mission.woke else "sleep") if self.story_phases.get("guard_seen")
+                          and self.mission.holds else None)
         self.update_drone(delta_time)
+        self.update_pet(delta_time)
         if self.update_raid(delta_time):
             return
         if self.hub.open or self.quest.busy or self.scan or (self.town.visit.scripted and self.dialogue.who):  # герой стоит
@@ -558,7 +686,7 @@ class GameView(WorldView):
         if self.crew.update(delta_time, self.quest.stage, self.quest.warned, self.dialogue.who):
             self.quest.gathered()
         for name, turner in self.turners.items():  # собеседник смотрит на героя
-            if self.crew.walking(name) or self.quest.stage in MARCH:
+            if self.crew.walking(name) or self.quest.stage in MARCH or name in self.crew.held:
                 turner.step = 0
             else:
                 turner.update(delta_time, self.alien.position if self.dialogue.who == name else None)
@@ -601,7 +729,7 @@ class GameView(WorldView):
             self.alien.center_y -= self.alien.change_y
 
         # коллизия с командой: мешает только подходить ближе, чтобы идущий не запер героя
-        for mate in () if self.quest.stage in MARCH else (self.ness, self.sor, self.urk):
+        for mate in () if self.quest.stage in MARCH else (self.ness, self.sor, *(() if self.crew.held else (self.urk,))):
             if arcade.check_for_collision(self.alien, mate):
                 after = math.dist(self.alien.position, mate.position)
                 before = math.dist((self.alien.center_x - self.alien.change_x,
@@ -633,6 +761,8 @@ class GameView(WorldView):
             self.window.switch_view("menu")
         elif self.hub.open and not self.paused:
             self.hub.key(key)
+        elif self.mission.menu is not None and not self.paused:
+            self.mission.key(key)
         elif key == arcade.key.ESCAPE:
             self.paused = not self.paused
 
@@ -640,9 +770,14 @@ class GameView(WorldView):
         elif key == arcade.key.P:
             self.delete_save()
         elif key == arcade.key.E and not self.paused:
+            self.e_held = True
             self.interact()
         elif key == arcade.key.H and not self.paused:
             self.toggle_hood()
+        elif not self.paused and self.command_pet(key):
+            pass
+        elif key == help.KEY:
+            self.helping = True
 
         elif key == arcade.key.LEFT or key == arcade.key.A:
             self.left_pressed = True
@@ -655,6 +790,12 @@ class GameView(WorldView):
 
     def on_key_release(self, key, modifiers):
         """Обработка отпускания клавиш"""
+        if key == help.KEY:
+            self.helping = False
+        if key == arcade.key.M:
+            self.mapping = False
+        if key == arcade.key.E:
+            self.e_held = False
         if key == arcade.key.LEFT or key == arcade.key.A:
             self.left_pressed = False
         elif key == arcade.key.RIGHT or key == arcade.key.D:

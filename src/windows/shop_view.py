@@ -1,6 +1,7 @@
 """Экран магазина: тот же вид и ходьба, что снаружи, только комнаты в разрезе. Правила — `src/shop.py`."""
 import arcade
 
+from src import help
 from src.dialogue import Dialogue
 from src.pixel import draw_texture
 from src.shop import BASE, DRESS, DRESS_TIME, ITEMS, PROPS, SCRIPT, WARDROBE, WIDTH, Shop
@@ -187,8 +188,10 @@ class ShopView(arcade.View):
             if self.paused:
                 arcade.draw_lbwh_rectangle_filled(0, 0, w, h, (0, 0, 0, 160))
                 pixel_text("Esc — продолжить   ·   Q — в меню", w // 2, h // 2, TEXT).draw()
+            if help.KEY in self.keys:
+                help.draw(w, h)
             self.window.draw_fps()
-        if not self.paused:
+        if not self.paused and help.KEY not in self.keys:
             self.dialogue.draw()
 
     def draw_hud(self, w, h, cx, cy):

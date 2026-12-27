@@ -30,7 +30,7 @@ MAX_LIGHTS = 64
 
 STORM = (0.36, 0.42, 0.58)   # цвет пурги
 # где есть что показывать: лес вокруг поляны и город; за их краями стоит пурга
-LAND = [(-4960, -5240, 6240, 5960), (5200, -2400, 15200, 5600)]
+LAND = [(-4960, -5240, 6240, 5960), (5200, -2400, 17800, 5600)]
 FAR = 60000                  # земля тянется далеко за края, чтобы под пургой не было пустоты
 
 VERTEX = """#version 330
@@ -44,15 +44,23 @@ void main() {
 }
 """
 NOISE = """
+const float SNOW_CELL = 48.0;   // клетка пурги на земле и стенах, в точках мира
+const float SKY_CELL = 0.014;   // клетка пурги на небе, в радианах
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float noise(vec2 p) {
     vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
 }
+// пурга как в игре: несколько ровных тонов, переход между ними дизерингом по клеткам
+float stepped(float v, vec2 cell) {
+    ivec2 c = ivec2(mod(cell, 4.0));
+    int m[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+    return floor(v * 4.0 + (float(m[c.y * 4 + c.x]) + 0.5) / 16.0) / 4.0;
+}
 """
 FRAGMENT = """#version 330
 uniform sampler2D image; uniform vec4 lights[64]; uniform vec3 colors[64]; uniform int count;
-uniform vec3 sky; uniform vec3 storm; uniform vec4 land[2]; uniform float time;
+uniform vec3 sky; uniform vec3 storm; uniform vec4 land[2]; uniform float time; uniform vec3 eye;
 in vec2 uv; in vec3 spot; in float far; in float solid_color; out vec4 color;
 """ + NOISE + """
 void main() {
@@ -75,14 +83,22 @@ void main() {
     float inside = -1e9;
     for (int i = 0; i < 2; i++)
         inside = max(inside, min(min(spot.x - land[i].x, land[i].z - spot.x), min(spot.y - land[i].y, land[i].w - spot.y)));
-    float drift = noise(spot.xy / 900.0 + vec2(time * 0.9, time * 0.25)) * 0.65
-                + noise(spot.xy / 250.0 + vec2(time * 2.6, -time * 0.5)) * 0.35;
-    float blizzard = 1.0 - smoothstep(0.0, 1500.0, inside - (drift - 0.5) * 800.0);
-    float fog = smoothstep(3500.0, 17000.0, far);
+    // вдали клетки крупнее (ступенями вдвое), иначе они меньше пикселя и рябят
+    float side = SNOW_CELL * exp2(max(0.0, ceil(log2(far * SKY_CELL / SNOW_CELL))));
+    vec3 cell = floor(spot / side + 0.01);
+    vec2 middle = (cell.xy + 0.5) * side;
+    // узор дизеринга по направлению взгляда, как на небе: на земле вдали он не сплющивается в полосы
+    vec3 look = spot - eye;
+    vec2 grid = floor(vec2(atan(look.y, look.x), atan(look.z, length(look.xy))) / SKY_CELL);
+    float calm = smoothstep(2500.0, 7000.0, far);      // вдали пурга ровная, без пятен
+    float drift = noise(middle / 900.0 + vec2(time * 0.9, time * 0.25)) * 0.65
+                + noise(middle / 250.0 + vec2(time * 2.6, -time * 0.5)) * 0.35;
+    float blizzard = stepped(1.0 - smoothstep(0.0, 1500.0, inside - (drift - 0.5) * 800.0), grid);
+    float fog = stepped(smoothstep(3500.0, 17000.0, far), grid);
     result = mix(result, mix(sky, storm, 0.45), glows ? fog * 0.5 : fog);
     // прозрачность — пометка для обводки: 0 небо, 0.75 модель, 1 всё прочее
     // 1 — модель из кубиков (обводится), 2 — спрайт (обводка уже нарисована)
-    color = vec4(mix(result, storm * (0.85 + 0.3 * drift), blizzard), solid_color > 0.5 && solid_color < 1.5 ? 0.75 : 1.0);
+    color = vec4(mix(result, storm * mix(0.85 + 0.3 * stepped(drift, grid), 1.0, calm), blizzard), solid_color > 0.5 && solid_color < 1.5 ? 0.75 : 1.0);
 }
 """
 # вывод картинки: небо с пургой у горизонта и помехи ультразвуковой передачи
@@ -102,9 +118,11 @@ vec3 at(vec2 p) {
     if (c.a > 0.5) return c.rgb;
     float height = pitch + atan((p.y - 0.5) * 2.0 * tan_half);       // под каким углом смотрит пиксель
     float around = yaw - atan((p.x - 0.5) * 2.0 * tan_half * size.x / size.y);
-    float drift = noise(vec2(around * 7.0 + time * 1.4, height * 22.0 - time * 0.4));
-    float wall = 1.0 - smoothstep(0.0, 0.2, height - (drift - 0.5) * 0.12);
-    return mix(sky, storm * (0.8 + 0.35 * drift), wall);
+    vec2 cell = floor(vec2(around, height) / SKY_CELL);
+    vec2 middle = (cell + 0.5) * SKY_CELL;
+    float drift = noise(vec2(middle.x * 7.0 + time * 1.4, middle.y * 22.0 - time * 0.4));
+    float wall = stepped(1.0 - smoothstep(0.0, 0.2, middle.y - (drift - 0.5) * 0.12), cell);
+    return mix(sky, storm * (0.8 + 0.35 * stepped(drift, cell)), wall);
 }
 void main() {
     vec2 pixel = 1.0 / size;
@@ -178,7 +196,10 @@ SHAPE = {"console_open0": (10, True), "container": (12, True), "containers": (13
          "antenna0": (5, False), "work_lamp": (3, False), "bike0": (9, False), "torch": (3, False),
          "lamp": (3, False), "sign": (2, True), "drone_pad": (4, False), "bench": (6, True),
          "swing": (2, True), "slide": (8, False), "fort": (8, False), "sled": (5, False),
-         "snowman": (12, False)}
+         "snowman": (12, False),
+         "booth": (16, True), "transformer_big": (12, False), "transformer_small": (12, False), "fence": (2, True),
+         "fence_side": (2, True), "gate": (3, True), "wicket": (2, True), "hole": (2, True),
+         "wire_pole": (2, True), "wire_portal": (2, True)}
 
 
 @lru_cache(maxsize=64)
@@ -314,33 +335,59 @@ def ground_image(game):
 
 
 class World3D:
-    def __init__(self, window, game):
-        ctx = self.ctx = window.ctx
-        self.window = window
+    def __init__(self, window):
+        self.window, self.ctx = window, window.ctx
+
+    def build(self, game):
+        """Постройка мира по шагам (несколько секунд): отдаёт долю готового для шкалы загрузки."""
+        window, ctx = self.window, self.ctx
         atlas, out = Atlas(), array("f")
+        yield 0.02
 
         for name, x0, x1, y0, y1, height, roof in solids():
             building(out, atlas, name, x0, x1, y0, y1, height, roof)
+        yield 0.08
         trees = self.trees = [t for cell in game.forest.cells.values() for t in cell]
         for tree in trees:
             crossed(out, atlas, tree.texture.image.convert("RGBA"), tree.texture.image_data.hash,
                     tree.center_x, tree.base)
 
+        yield 0.2
+
+        # во что дрон упирается: (x, y, полуширина, полуглубина, высота)
+        solid = self.obstacles = [(t.center_x, t.base, t.width * 0.25, t.width * 0.25, t.height * 0.9) for t in trees]
+
+        def block(x, y, width, height, deep=0.5):
+            solid.append((x, y, width / 2, width / 2 * deep, height))
+
         def place(name, path, sprite):
+            if not name.startswith("wire"):     # картинка с проводами широкая, а стоит только столб
+                block(sprite.center_x, sprite.bottom, sprite.width * 0.9, sprite.height)
             solid_model(out, atlas, prop_faces(name, path), sprite.center_x, sprite.bottom)
 
         town = game.town
         torch = voxels.mesh(voxels.puffy(game.torch_list[0].texture.image.convert("RGBA"), 3), WORLD_SCALE)
         for sprite in game.torch_list:
             solid_model(out, atlas, torch, sprite.center_x, sprite.bottom)
+            block(sprite.center_x, sprite.bottom, sprite.width * 0.7, sprite.height, 1.0)
         place("sign", "resources/pixel/sign.png", game.sign)
-        for sprite, (name, path) in zip(town.scenery, town.scenery_art):
+        for n, (sprite, (name, path)) in enumerate(zip(town.scenery, town.scenery_art)):
+            if n % 4 == 0:
+                yield 0.25 + 0.4 * n / len(town.scenery)
             if name.startswith("bank"):
                 wide, high = sprite.texture.width, sprite.texture.height
                 solid_model(out, atlas, voxels.mesh(mound(wide, high), WORLD_SCALE), sprite.center_x, sprite.bottom, mark=2)
+                block(sprite.center_x, sprite.bottom, wide * WORLD_SCALE, high * 0.45 * WORLD_SCALE, 0.4)
             else:
                 place(name, path, sprite)
+        yield 0.65
         solid_model(out, atlas, ship_faces(), 0, 0)
+        hull, step = voxels.ship()
+        low, high = zip(*((min(axis), max(axis)) for axis in zip(*hull)))
+        k = step * WORLD_SCALE
+        solid.append(((low[0] + high[0]) / 2 * k, (low[1] + high[1]) / 2 * k,
+                      (high[0] - low[0]) / 2 * k, (high[1] - low[1]) / 2 * k, high[2] * k))
+        yield 0.85
 
         # спрайты: (x, y подножия, {вид: место в атласе, размер в мире})
         def cell(key, picture):
@@ -356,12 +403,19 @@ class World3D:
                  (("ness", game.ness), ("sor", game.sor), ("urk", game.urk))]
         spots.append(("hero", PAD[0], PAD[1] - 60))  # герой остался у пульта
         for name, x, y in spots:
-            self.sprites.append((x, y, {view: cell(f"{name}_{view}", picture)
-                                        for view, picture in alien_views(name).items()}))
+            views = alien_views(name)
+            self.sprites.append((x, y, {view: cell(f"{name}_{view}", picture) for view, picture in views.items()}))
+            block(x, y, views["front"].width * WORLD_SCALE * 0.8, views["front"].height * WORLD_SCALE, 0.7)
+
+        for x, y, looks in self.sprites[:len(game.camps.props) + 1]:  # оборудование и ящик; на площадку садятся
+            _, width, height = looks[None]
+            block(x, y, width * 0.8, height)
 
         self.atlas = ctx.texture(atlas.image.size, components=4, data=atlas.image.tobytes(),
                                  filter=(ctx.NEAREST, ctx.NEAREST))
+        yield 0.9
         self.land = ground_image(game)
+        yield 0.97
         self.ground = ctx.texture(self.land.size, components=4, data=self.land.tobytes(),
                                   filter=(ctx.NEAREST, ctx.NEAREST))
         floor = array("f")
@@ -429,6 +483,7 @@ class World3D:
             Mat4.look_at(eye, eye + Vec3(*flight.forward()), Vec3(0, 0, 1))
         self.program["vp"] = matrix
         self.program["time"] = clock % 1000
+        self.program["eye"] = tuple(eye)
         previous = ctx.viewport
         self.target.use()
         self.target.clear(color_normalized=(*SKY, 0.0), depth=1.0)  # прозрачное — это небо

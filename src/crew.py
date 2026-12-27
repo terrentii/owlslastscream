@@ -4,11 +4,14 @@
 пришли, дрон достан, у стенда стоит пульт). Управление дроном в полёте ещё не сделано.
 """
 import math
+import random
 
 import arcade
+from PIL import Image
 
 from src.light import Light
 from src.pixel import WORLD_SCALE
+from src.raid import DISGUISED
 
 CAMPS, PERSONS = "resources/camps/", "resources/persons/"
 TO_WARN = ("sor", "urk")
@@ -26,6 +29,63 @@ ENGINES = (-6, 3), (0, 2), (5, 3)    # свечение: сдвиг в пикс�
 GLOW = (0.45, 1.0, 0.82)
 
 
+class Touchdown:
+    """Посадка дрона: снег из-под сопел, пока он низко, кольцо и облачко в миг касания, короткий присед."""
+    LOW, RING, SIT = 110, 0.9, 0.22
+
+    def __init__(self):
+        self.flakes, self.since, self.above, self.spot = [], 9.0, 0.0, (0, 0)
+
+    def update(self, delta_time, x, ground, altitude):
+        self.since += delta_time
+        falling = altitude < self.above - 0.05
+        if 0 < altitude < self.LOW and (falling or altitude < 60):   # воздух гонит снег в стороны
+            for _ in range(2 if altitude < 50 else 1):
+                self._puff(x, ground, 60 + (self.LOW - altitude) * 1.4, 0.45)
+        if self.above > 0 and altitude <= 0:
+            self.since, self.spot = 0.0, (x, ground)
+            for _ in range(46):
+                self._puff(x, ground, random.uniform(90, 260), 0.8)
+        self.above = altitude
+        alive = []
+        for flake in self.flakes:
+            flake[0] += flake[2] * delta_time
+            flake[1] += flake[3] * delta_time
+            flake[2] *= 1 - 2.6 * delta_time
+            flake[3] *= 1 - 2.6 * delta_time
+            flake[4] -= delta_time
+            if flake[4] > 0:
+                alive.append(flake)
+        self.flakes = alive
+
+    def _puff(self, x, ground, speed, life):
+        angle = random.uniform(0, math.tau)
+        c, s = math.cos(angle), math.sin(angle) * 0.45          # земля видна под углом
+        self.flakes.append([x + c * 24, ground + 6 + s * 24, c * speed, s * speed,
+                            life * random.uniform(0.6, 1.0), life])
+
+    @property
+    def sit(self):
+        """Насколько дрон просел на ножках после касания (в мировых единицах)."""
+        return -WORLD_SCALE if self.since < self.SIT else 0
+
+    def draw(self):
+        cell = WORLD_SCALE
+        for x, y, _, _, left, life in self.flakes:
+            size = cell * (2 if left > life * 0.6 else 1)
+            arcade.draw_lbwh_rectangle_filled(x // cell * cell, y // cell * cell, size, size,
+                                              (214, 224, 248, int(230 * min(1.0, left / life * 1.6))))
+        if self.since < self.RING:
+            k = self.since / self.RING
+            radius = 30 + 170 * (1 - (1 - k) ** 2)
+            for n in range(48):
+                angle = n / 48 * math.tau
+                x = self.spot[0] + math.cos(angle) * radius
+                y = self.spot[1] + 6 + math.sin(angle) * radius * 0.45
+                arcade.draw_lbwh_rectangle_filled(x // cell * cell, y // cell * cell, cell * 2, cell,
+                                                  (222, 232, 255, int(220 * (1 - k))))
+
+
 def walk_textures(name, dressed=False):
     count = 18 if name == "urk" else 8
     prefix = f"{PERSONS}disguise/{name}_walk_" if dressed else f"{PERSONS}walk/{name}_"
@@ -33,14 +93,28 @@ def walk_textures(name, dressed=False):
             for side, way in ((1, "right"), (-1, "left"))}
 
 
+def cloaked(path, phase):
+    """Дрон под маскировкой: решетом насквозь, строки «плывут»."""
+    image = Image.open(path).convert("RGBA")
+    out = Image.new("RGBA", (image.width + 2, image.height))
+    for y in range(image.height):
+        shift = round(math.sin(y * 0.9 + phase * math.pi / 2))
+        for x in range(image.width):
+            if (x + y + phase) % 2:
+                out.putpixel((x + 1 + shift, y), image.getpixel((x, y)))
+    return arcade.Texture(out)
+
+
 class Walker:
     def __init__(self, name, sprite):
-        self.sprite, self.front = sprite, sprite.texture
+        self.name, self.sprite, self.front = name, sprite, sprite.texture
         self.frames = walk_textures(name)
         self.rate = 18 if name == "urk" else 8   # кадров в секунду: около шага в полсекунды
         self.spot, self.route = SPOTS[name], [*ROUTES.get(name, []), SPOTS[name]]
         self.sent, self.clock, self.side = False, 0.0, 1
+        self.homed = False        # отправлен ли расходиться по своим местам
         self.home = sprite.position
+        self.home_feet = sprite.center_x, sprite.center_y - sprite.height / 2
 
     @property
     def walking(self):
@@ -51,7 +125,8 @@ class Walker:
         return not self.route
 
     def feet(self):
-        return self.sprite.center_x, self.sprite.bottom
+        # не .bottom: хитбокс остаётся от первого кадра, а кадры в шапке выше — фигура уплывала бы
+        return self.sprite.center_x, self.sprite.center_y - self.sprite.height / 2
 
     def place(self, point):
         self.sprite.position = point[0], point[1] + self.sprite.height / 2
@@ -101,6 +176,10 @@ class Crew:
         self.returning = None           # [x, y, высота] дрона, который сам летит домой
         self.guard = None               # (x, y) героя, над которым дрон сторожит сам
         self.dressed = False
+        self.held = set()               # кем сейчас управляет вылазка
+        self.touchdown = Touchdown()
+        self.pet = None                 # дрон-питомец (`src/pet.py`), когда модуль уже на костюме
+        self.cloak_frames = [cloaked(f"{CAMPS}drone{n % 2}.png", n) for n in range(4)]
 
     def wear(self):
         """Переоделись: ходьба и стойка — в людском."""
@@ -126,7 +205,7 @@ class Crew:
             z = max(z, 60.0)
         else:
             x, y = LANDING
-            z = max(0.0, z - delta_time * 220)
+            z = max(0.0, z - delta_time * max(35.0, min(220.0, z * 1.6)))    # у земли притормаживает
         self.returning = [x, y, z]
         self.altitude = min(SHOWN, z * 0.12) if z > 60 else z
         if (x, y) == LANDING and not z:
@@ -142,6 +221,15 @@ class Crew:
         self.time += delta_time
         if stage in ("march", "inside", "dressed"):  # команда в пути: ею управляет `src/raid.py`
             self.unpacked = UNPACK_TIME
+            self._drone(delta_time)
+            return False
+        if stage in DISGUISED and stage not in ("dressed", "raided"):  # все разошлись по своим местам
+            self.unpacked = UNPACK_TIME
+            for walker in self.walkers.values():
+                if walker.name in self.held:          # занят делом (`src/mission.py`)
+                    continue
+                self._go_home(walker)
+                walker.update(delta_time)
             self._drone(delta_time)
             return False
         if stage not in ("gather", "drone", "scouted", "raid", "raided"):
@@ -166,13 +254,29 @@ class Crew:
         return (stage == "gather" and self.unpacked >= UNPACK_TIME
                 and all(w.arrived for w in self.walkers.values()))
 
+    def _go_home(self, walker):
+        home = walker.home_feet
+        if not walker.homed:      # один раз: высота кадров разная, цель не пересчитываем на ходу
+            walker.homed, walker.spot, walker.sent = True, home, True
+            walker.route = [] if math.dist(walker.feet(), home) < 40 else [*ROUTES.get(walker.name, []), home]
+
     def _drone(self, delta_time):
         k = self.unpacked / UNPACK_TIME
         self.box.texture = self.opened if self.unpacked else self.closed
+        if self.pet:
+            pet = self.pet
+            self.altitude, self.drone.ground = pet.z, pet.y
+            self.drone.texture = self.cloak_frames[int(self.time * 8) % 4] if pet.cloaked \
+                else self.drone_frames[int(self.time * (10 if pet.z else 2)) % 2]
+            bob = math.sin(self.time * 2.4) * 2 * WORLD_SCALE if pet.z else 0
+            self.touchdown.update(delta_time, pet.x, pet.y, pet.z)
+            self.drone.position = pet.x, pet.y + pet.z + bob + self.touchdown.sit + self.drone.height / 2
+            return
         if self.guard:
             self.altitude = min(GUARD_HEIGHT, self.altitude + delta_time * 90)
         elif not self.returning:
-            self.altitude = min(ALTITUDE, max(0.0, self.altitude + delta_time * (90 if self.flying else -90)))
+            fall = max(25.0, min(90.0, self.altitude * 1.6))         # мягко садится
+            self.altitude = min(ALTITUDE, max(0.0, self.altitude + delta_time * (90 if self.flying else -fall)))
         # из ящика вверх и по дуге на землю рядом
         x = BOX[0] + (LANDING[0] - BOX[0]) * k
         ground = BOX[1] + (LANDING[1] - BOX[1]) * k
@@ -184,7 +288,8 @@ class Crew:
         bob = math.sin(self.time * 2.4) * 2 * WORLD_SCALE if self.altitude else 0
         self.drone.ground = ground
         self.drone.texture = self.drone_frames[int(self.time * (10 if self.altitude else 2)) % 2]
-        self.drone.position = x, ground + self.altitude + hop + bob + self.drone.height / 2
+        self.touchdown.update(delta_time, x, ground, self.altitude)
+        self.drone.position = x, ground + self.altitude + hop + bob + self.touchdown.sit + self.drone.height / 2
 
     @property
     def drone_out(self):
@@ -192,7 +297,7 @@ class Crew:
 
     def engine_lights(self):
         """Свечение у сопел в полёте: пятнышки по 5 пикселей."""
-        if not (self.altitude or 0 < self.unpacked < UNPACK_TIME):
+        if not (self.altitude or 0 < self.unpacked < UNPACK_TIME) or self.pet and self.pet.hidden:
             return []
         bottom = self.drone.bottom
         return [Light(self.drone.center_x + dx * WORLD_SCALE, self.drone.ground, bottom - self.drone.ground + dy,
@@ -201,7 +306,7 @@ class Crew:
     def things(self, stage):
         """Что рисовать из своего: ящик всегда, дрон и пульт — когда появились."""
         found = [self.box]
-        if self.drone_out:
+        if self.drone_out and not (self.pet and self.pet.hidden):
             found.append(self.drone)
         if stage not in (None, "asked", "done", "scout", "seen", "gather"):
             found.append(self.pad)

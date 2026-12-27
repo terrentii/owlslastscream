@@ -11,6 +11,7 @@ import arcade
 
 from src.light import Light
 from src.pixel import WORLD_SCALE
+from src.station import ART as STATION_ART, Station
 
 ART = "resources/city/"
 OFFSET = OX, OY = 9350, 1430
@@ -53,9 +54,11 @@ def shift(x, y):
 ROUND = [(250, 150, 2950, 2500),        # сам город
          (3200, 500, 1200, 900),        # восточная окраина
          (4100, 1600, 1200, 1050),      # берег озера
-         (-3900, 1300, 620, 560)]       # поляна со странным кругом: в неё ходу нет
+         (-3900, 1300, 620, 560),       # поляна со странным кругом: в неё ходу нет
+         (3300, -1150, 1100, 550),      # просека к подстанции
+         (4750, -750, 1250, 950)]       # подстанция и ЛЭП на восток
 CORRIDOR = -4700, -1330, -1900, -820    # просека с дорогой: сюда выходит восточная тропа
-SPAN = (CITY_EDGE, -2400, 15200, 5600)  # где достраивается лес вокруг города (в мире)
+SPAN = (CITY_EDGE, -2400, 17800, 5600)  # где достраивается лес вокруг города (в мире)
 ROAD_Y = -1090
 
 # (картинка, x, y подножия): x — середина переднего фасада. Дома стоят улицами.
@@ -231,11 +234,17 @@ class Town:
         self.blocks = [(x, y, 24, 24) for x, y in LAMPS] + [(s.center_x, s.bottom, 40, 40) for s in snowmen]
         self.blocks += [(b.center_x, b.bottom, b.width / 2 - 20, 26) for b in banks]
         self.blocks += [(x, y, half, depth) for _, x, y, half, depth in PROPS if half]
+        self.station = Station()
+        self.props += self.station.sprites
+        self.scenery += self.station.sprites
+        self.scenery_art += [(name, f"{STATION_ART}{name}.png") for _, name in self.station.art]
+        self.casters += self.station.casters
+        self.lights += self.station.lights
         self.visit = FirstVisit()
         self.time = 0.0
 
     def free(self, x, y):
-        if on_ice(x, y) or any(inside(plan, x, y, 20) for plan in self.plans):
+        if on_ice(x, y) or not self.station.free(x, y) or any(inside(plan, x, y, 20) for plan in self.plans):
             return False
         return all(abs(x - a) > w or not b - 10 < y < b + h for a, b, w, h in self.blocks)
 

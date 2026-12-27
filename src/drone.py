@@ -5,6 +5,8 @@ import random
 import arcade
 from PIL import ImageDraw
 
+from src import help
+from src.mission import STAGES
 from src.city import OX, OY
 from src.flight import CLIMB_GOAL, METRE, NEEDED, Flight, solids
 from src.pixel import Canvas, draw_texture
@@ -17,12 +19,14 @@ MAP = 72, 52                  # окошко карты в пикселях хо
 MAP_STEP = 110                # единиц мира в пикселе карты
 RADIO_TIME = 6.0
 HINT_TIME = 18.0              # сколько после взлёта видны клавиши
+LOST_TIME = 1.5               # без сигнала: столько видны помехи, потом пилота выбрасывает
 TAUGHT = {  # что говорит Несс, когда начинается шаг обучения
     "climb": "Хорошо. Теперь поднимайся: пробел. Нужно метров двадцать: без маскировки ниже нас заметят.",
     "zoom": "Высота отличная, держись не ниже. Приближай колесом мыши: крутни вперёд, потом обратно.",
     "photo": "Умеешь! Теперь нужно пять объектов их инфраструктуры. Что снимать — смотри сам. Издалека приближай колесом.",
 }
-GOALS = {
+GOALS = {"free": "Свободный полёт · Esc — отпустить",
+         
     "look": "Осмотрись: поводи мышью", "climb": "Пробел — подняться на 20 м",
     "zoom": "Приблизь: колесо мыши", "return": "Домой: сядь у пульта или Esc",
 }
@@ -44,13 +48,62 @@ ON_PHOTO = {
 }
 
 
+def takeoff(game, *args, **kwargs):
+    """Переход в вид с дрона; в первый раз — через шкалу загрузки, пока строится 3D-мир."""
+    window = game.window
+
+    def show():
+        window.views["drone"] = DroneView(window, game, *args, **kwargs)
+        window.switch_view("drone")
+
+    if game.world3d is not None:  # всё в нём неподвижно: второй взлёт мгновенный
+        show()
+    else:
+        window.views["drone"] = DroneLoading(window, game, show)
+        window.switch_view("drone")
+
+
+class DroneLoading(arcade.View):
+    def __init__(self, window, game, done):
+        super().__init__(window)
+        self.game, self.done = game, done
+        self.hud = Canvas(window)
+        self.world = World3D(window)
+        self.steps = self.world.build(game)
+        self.progress, self.drawn = 0.0, False
+
+    def on_update(self, delta_time):
+        if not self.drawn:  # сначала показать шкалу, потом занимать кадр работой
+            return
+        self.drawn = False
+        step = next(self.steps, None)
+        if step is None:
+            self.game.world3d = self.world
+            self.done()
+        else:
+            self.progress = step
+
+    def on_draw(self):
+        self.window.clear(color=(5, 10, 18, 255))
+        self.hud.fit()
+        with self.hud.transparent():
+            w, h = self.hud.size
+            pixel_text("Подключение к дрону…", w // 2, h // 2 + 10, ACCENT).draw()
+            for n in range(30):
+                color = ACCENT if n < self.progress * 30 else (40, 70, 86, 255)
+                arcade.draw_lbwh_rectangle_filled(w // 2 - 60 + n * 4, h // 2 - 6, 3, 5, color)
+        self.drawn = True
+
+
 class DroneView(arcade.View):
-    def __init__(self, window, game, home, air=None):
+    def __init__(self, window, game, home, air=None, pet=None):
         """air: {"at": [x, y, высота], "photos": [...]} — перехватываем дрон, уже летящий домой."""
         super().__init__(window)
         self.game, self.home = game, home
+        self.pet = pet      # дрон-питомец: свободный полёт с того места, где он сейчас
         if game.world3d is None:  # всё в нём неподвижно: второй взлёт мгновенный
-            game.world3d = World3D(window, game)
+            game.world3d = World3D(window)
+            list(game.world3d.build(game))
         self.world = game.world3d
         self.hud = Canvas(window)
         k = GROUND_STEP / MAP_STEP
@@ -68,6 +121,11 @@ class DroneView(arcade.View):
         self.restart()
         if air:
             self.resume(air)
+        if pet:
+            f = self.flight
+            f.x, f.y, f.z = pet.x, pet.y, max(200.0, pet.z)
+            f.yaw = math.atan2(OY - f.y, OX - f.x)
+            self.say("Картинка есть. Летай, смотри. Esc — дрон останется где был.")
 
     def resume(self, air):
         f = self.flight
@@ -81,7 +139,9 @@ class DroneView(arcade.View):
 
     def restart(self):
         """Взлёт или загрузка сохранения: снимки — те, что были до полёта."""
-        self.flight = Flight(self.home, self.game.story_phases.get("photos", ()), self.game.story_phases.get("flew", False))
+        self.flight = Flight(self.home, self.game.story_phases.get("photos", ()), self.game.story_phases.get("flew", False), free=bool(self.pet),
+                             obstacles=self.world.obstacles)
+        self.lost = 0.0
         self.keys = set()
         self.time, self.flash, self.fall = 0.0, 0.0, 0.0
         self.verdict, self.verdict_color, self.verdict_left = "", ACCENT, 0.0
@@ -133,7 +193,13 @@ class DroneView(arcade.View):
     def leave(self):
         """Выйти из полёта. Данные — только когда дрон дома: над пультом сразу, издалека — долетит сам."""
         f, game = self.flight, self.game
-        if not f.crashed:
+        if self.pet:
+            if not f.crashed and not f.signal():    # связи нет: сам на базу, не зависает там
+                self.pet.landed_from_pilot((f.x, f.y, f.z), True)
+                self.pet.recharge()
+            elif not f.crashed:
+                self.pet.landed_from_pilot((f.x, f.y, f.z), f.at_home)
+        elif not f.crashed:
             if f.at_home:
                 game.deliver(sorted(f.photos))
             else:
@@ -150,6 +216,12 @@ class DroneView(arcade.View):
         self.verdict_left = max(0.0, self.verdict_left - delta_time)
         self.radio_left = max(0.0, self.radio_left - delta_time)
         f, held = self.flight, self.keys
+        if self.pet and not f.crashed and self.pet.piloted(delta_time):
+            self.pet.landed_from_pilot((f.x, f.y, f.z), False)
+            self.pet.recharge()
+            self.hush()
+            self.window.switch_view("game")
+            return
         if f.crashed:
             self.fall += delta_time
             f.z = max(40.0, f.z - delta_time * 1800)
@@ -163,7 +235,8 @@ class DroneView(arcade.View):
             f.turn(turn * 700 * delta_time, tilt * 500 * delta_time)
         f.update(delta_time, (key.W in held) - (key.S in held), (key.D in held) - (key.A in held),
                  (key.SPACE in held) - (key.LSHIFT in held or key.RSHIFT in held))
-        if f.landed:  # долетели и сели сами: данные сразу
+        self.lost = 0.0 if f.signal() else self.lost + delta_time
+        if f.landed or self.lost >= LOST_TIME:  # долетели и сели сами: данные сразу
             self.leave()
             return
         if f.step != self.stage:
@@ -172,7 +245,8 @@ class DroneView(arcade.View):
                 self.say(TAUGHT[self.stage])
             if self.stage == "photo":
                 self.game.story_phases["flew"] = True
-        self.shout(delta_time)
+        if not (self.pet and self.pet.cloaked):
+            self.shout(delta_time)
         weak = f.signal() < 0.75
         if weak and not self.weak:  # один раз на каждый выход из луча
             self.say("Связь сыплется! Мембрана смотрит на город, не уходи из луча.")
@@ -181,6 +255,8 @@ class DroneView(arcade.View):
             self.once("jam", "Помехи?.. Там что-то странное. Не наше, но и на этих живых не похоже.")
 
     def shoot(self):
+        if self.pet:
+            return
         result = self.flight.shoot()
         if result is None:
             self.stamp("СЛИШКОМ НИЗКО", RED)
@@ -211,6 +287,10 @@ class DroneView(arcade.View):
             self.flight.magnify(1)
         elif key in (k.MINUS, k.NUM_SUBTRACT):
             self.flight.magnify(-1)
+        elif self.pet and key == k.C and self.game.quest.stage in ("cloak", *STAGES):
+            self.pet.toggle_cloak()
+        elif self.pet and key == k.V:
+            self.pet.uncloak()
         elif key in (k.F, k.E, k.ENTER):
             self.shoot()
         else:
@@ -239,6 +319,8 @@ class DroneView(arcade.View):
         self.hud.fit()
         with self.hud.transparent():
             self.draw_hud(*self.hud.size)
+            if help.KEY in self.keys:
+                help.draw(*self.hud.size)
 
     def noise(self, w, h, amount):
         rng = random.Random(int(self.time * 24))
@@ -270,7 +352,7 @@ class DroneView(arcade.View):
             return
 
         cx, cy = w // 2, h // 2
-        kind = f.aimed() if f.climbed and not f.low else None
+        kind = f.aimed() if f.climbed and not f.low and not f.free else None
         color = ACCENT if f.climbed and not f.low else FAINT  # что это за объект, экран не подсказывает
         for dx, dy, bw, bh in ((-10, 0, 6, 1), (5, 0, 6, 1), (0, 5, 1, 6), (0, -10, 1, 6), (0, 0, 1, 1)):
             arcade.draw_lbwh_rectangle_filled(cx + dx, cy + dy, bw, bh, color)
@@ -287,7 +369,7 @@ class DroneView(arcade.View):
             pixel_text("H", x, y, FAINT).draw()
 
         goal = GOALS.get(f.step) or f"Объекты инфраструктуры: {len(f.photos)}/{NEEDED}"
-        if f.climbed and f.low and not f.done and not self.alarm:
+        if f.climbed and f.low and not f.done and not f.free and not self.alarm:
             pixel_text("Низко! Пробел — вверх", cx, cy + 40, RED).draw()
         pixel_panel(cx, h - 10, 170, 14, PANEL, EDGE)
         pixel_text(goal, cx, h - 10, ACCENT).draw()
@@ -309,29 +391,34 @@ class DroneView(arcade.View):
         pixel_text(f"ВЫС {f.z / METRE:4.1f} м", 47, cy + 26, ACCENT if not f.low else TEXT).draw()
         pixel_text(f"дом {distance:3.0f} м", 47, cy + 14, TEXT).draw()
         pixel_text(f"зум x{(1, 2, 4)[f.zoom]}", 47, cy + 2, TEXT).draw()
-        if int(self.time * 2) % 4:
+        if self.pet and self.pet.cloaked:
+            pixel_text(f"МАСКИРОВКА: {self.pet.cloak_left:.0f} с", 47, cy - 10, ACCENT).draw()
+        elif int(self.time * 2) % 4:
             pixel_text("МАСКИРОВКА: НЕТ", 47, cy - 10, RED).draw()
+        if self.pet:
+            pixel_text(f"заряд {self.pet.battery / self.pet.capacity:.0%}", 47, cy - 30, TEXT).draw()
         signal = max(0, min(5, round((link - jam) * 5)))
         pixel_text("УЗ", 14, 20, TEXT).draw()
         for n in range(5):
             arcade.draw_lbwh_rectangle_filled(26 + n * 4, 16, 3, 3 + n * 2, ACCENT if n < signal else (40, 70, 86, 255))
 
         top = cy + 34
-        pixel_panel(w - 40, top - 26, 66, 62, PANEL, EDGE)
-        for n in range(NEEDED):
+        if not f.free:
+            pixel_panel(w - 40, top - 26, 66, 62, PANEL, EDGE)
+        for n in range(0 if f.free else NEEDED):
             got = n < len(f.photos)
             pixel_text(f"{n + 1}  {'есть' if got else '— — —'}", w - 66, top - 4 - n * 11, ACCENT if got else TEXT,
                        anchor_x="left").draw()
         self.draw_map(w, f, jam)
         if self.time < HINT_TIME:
             for n, hint in enumerate(("WASD — лететь · Пробел/Shift — выше/ниже",
-                                      "мышь — обзор · колесо — зум · Esc — домой сам")):
+                                      "мышь — обзор · колесо — зум · Esc — " + ("отпустить" if f.free else "домой сам"))):
                 arcade.draw_lbwh_rectangle_filled(cx - 96, 17 - n * 11, 192, 11, (5, 10, 18, 190))
                 pixel_text(hint, cx, 22 - n * 11, TEXT).draw()
         if not link:
             pixel_panel(cx, cy + 24, 150, 26, PANEL, EDGE, cut=4)
             pixel_text("НЕТ СИГНАЛА", cx, cy + 29, RED).draw()
-            pixel_text("дрон возвращается к мембране", cx, cy + 18, TEXT).draw()
+            pixel_text("дрон возвращается на базу", cx, cy + 18, TEXT).draw()
         if self.flash:
             arcade.draw_lbwh_rectangle_filled(0, 0, w, h, (255, 255, 255, int(90 * self.flash)))
 

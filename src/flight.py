@@ -27,6 +27,7 @@ REACH, LOST = 15500, 17000          # дальность по лучу
 INFRASTRUCTURE = ("grocery", "shop", "block", "school", "yard", "lamp", "road")
 NEEDED = 5
 HOME_RADIUS = 500                   # «над пультом»
+BODY = 25                           # полуразмах дрона: настолько не подпустят предметы
 CITY_NEAR = 4800                    # ближе этого к середине города низкий полёт замечают
 # насколько крупным объект «виден» прицелу: радиус в мире (здания берут свой)
 SIZE = {"yard": 520, "lamp": 110, "road": 240}
@@ -56,14 +57,15 @@ def targets():
 
 
 class Flight:
-    def __init__(self, home, photos=(), taught=False):
-        self.home = home
+    def __init__(self, home, photos=(), taught=False, free=False, obstacles=()):
+        self.obstacles = obstacles   # (x, y, полуширина, полуглубина, высота): в них не влететь
+        self.home, self.free = home, free   # free: полёт без задания, просто осмотреться
         self.x, self.y, self.z = home[0], home[1], 200.0
         self.yaw, self.pitch = 0.0, -0.15      # yaw 0 — на восток, против часовой
         self.zoom = 0
         self.photos = set(photos)
-        self.climbed = False
-        taught = taught or bool(self.photos)    # осмотр и зум показывают только в первый раз
+        self.climbed = free
+        taught = taught or free or bool(self.photos)    # осмотр и зум показывают только в первый раз
         self.looked, self.zoomed = (LOOKED if taught else 0.0), taught
         self.speed = [0.0, 0.0, 0.0]            # вперёд, вбок, вверх
         self.crashed = False
@@ -73,11 +75,13 @@ class Flight:
 
     @property
     def done(self):
-        return len(self.photos) >= NEEDED
+        return not self.free and len(self.photos) >= NEEDED
 
     @property
     def step(self):
         """Что сейчас делать: осмотреться → подняться → попробовать зум → снимать → вернуться."""
+        if self.free:
+            return "free"
         if self.looked < LOOKED:
             return "look"
         if not self.climbed:
@@ -114,6 +118,7 @@ class Flight:
         if self.crashed:
             return
         c, s = math.cos(self.yaw), math.sin(self.yaw)
+        was = self.z
         if not self.signal():           # связь пропала: дрон сам тянется обратно к мембране
             back = math.atan2(ANTENNA[1] - self.y, ANTENNA[0] - self.x)
             self.x += math.cos(back) * SPEED * delta_time
@@ -128,9 +133,28 @@ class Flight:
         self.z = max(FLOOR, min(CEILING, self.z + climb * delta_time))
         self.climbed = self.climbed or self.z >= CLIMB_GOAL
         self.away = self.away or math.hypot(self.x - self.home[0], self.y - self.home[1]) > 3 * HOME_RADIUS
+        self.bump(was)
         for _, x0, x1, y0, y1, height, roof in self.buildings:
             if x0 - 40 < self.x < x1 + 40 and y0 - 40 < self.y < y1 + 40 and self.z < height + roof:
                 self.crashed = True
+
+    def bump(self, was):
+        """Персонажи, корабль, ёлки, сугробы: дрон не разбивается, а упирается или садится сверху."""
+        # ponytail: перебор всех (около девяти тысяч, в основном ёлки); станет тормозить — разложить по клеткам
+        for x, y, rx, ry, top in self.obstacles:
+            rx, ry, top = rx + BODY, ry + BODY, top + BODY
+            dx, dy = self.x - x, self.y - y
+            if abs(dx) >= rx or abs(dy) >= ry or self.z >= top:
+                continue
+            d = math.hypot(dx / rx, dy / ry)
+            if d >= 1:
+                continue
+            if was >= top:          # опускались сверху
+                self.z, self.speed[2] = top, 0.0
+            elif d:                 # сбоку: выталкиваем к краю, вдоль него можно скользить
+                self.x, self.y = x + dx / d, y + dy / d
+            else:
+                self.x = x + rx
 
     def aimed(self):
         """Что под прицелом (или None): тот объект, в чьём пятне на экране центр кадра глубже всего."""

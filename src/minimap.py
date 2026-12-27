@@ -3,10 +3,12 @@ import math
 import random
 
 import arcade
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from src.city import BUILDINGS, OX, OY, ROAD_Y, footprint, open_depth
 from src.forest import CENTER, EDGE, clear_depth
+from src import station
+from src.pet import HERO_SIGHT, SIGHT
 from src.ui import ACCENT, EDGE as BORDER, PANEL, TEXT, pixel_panel, pixel_text
 
 SCALE = 80                 # мировых единиц в одном пикселе карты
@@ -20,6 +22,9 @@ ICONS = {
     "mission": ("#####", "#aba#", "#bab#", "#####"),
     "hero": (".#.", "#w#", ".#."),
     "signal": ("..r..", ".r.r.", "r.r.r", ".r.r.", "..r.."),
+    # враги на карте: у каждого состояния свой значок
+    "sleep": ("wwww.", "..w..", ".w...", "wwww."),
+    "alert": (".rrr.", ".rrr.", "..r..", ".....", "..r.."),
 }
 
 
@@ -31,35 +36,52 @@ def icon(rows):
 
 # карта посёлка: появляется после съёмки с дрона
 CITY_SCALE = 60
-CITY_AREA = OX - 4500, OY - 2300, OX + 3300, OY + 2600
+CITY_AREA = OX - 4500, OY - 2300, OX + 6900, OY + 2600
+GUARD = {"sleep": "не активен", "alert": "проснулся"}
+ROAD_END = OX + 3780                 # дальше дорогу не накатали
 SHOP_AT = next((x, y) for name, x, y in BUILDINGS if name == "shop")
 
 
-def city_terrain():
-    """Посёлок сверху: лес, открытые места, дорога и крыши; «Жакеты» выделены."""
+def city_terrain(found=False, cell=CITY_SCALE):
+    """Посёлок сверху: лес, открытые места, дорога и крыши; «Жакеты» выделены, подстанция — когда найдена.
+    Дальние опоры ЛЭП у восточного края видны всегда: по ним и догадываются, где искать."""
     x0, y0, x1, y1 = CITY_AREA
-    size = (x1 - x0) // CITY_SCALE, (y1 - y0) // CITY_SCALE
+    size = (x1 - x0) // cell, (y1 - y0) // cell
     rng = random.Random(9)
     image = Image.new("RGBA", size)
     for row in range(size[1]):
         for col in range(size[0]):
-            x, y = x0 + (col + 0.5) * CITY_SCALE, y1 - (row + 0.5) * CITY_SCALE
+            x, y = x0 + (col + 0.5) * cell, y1 - (row + 0.5) * cell
             depth = max(open_depth(x, y), clear_depth(x, y))
             if depth > 0:
-                color = (150, 160, 196, 255) if abs(y - OY - ROAD_Y) < 90 else (74, 96, 132, 255)
+                color = (150, 160, 196, 255) if abs(y - OY - ROAD_Y) < 90 and x < ROAD_END else (74, 96, 132, 255)
             else:
                 color = (34, 62, 66, 255) if rng.random() < 0.18 else (17, 34, 44, 255)
             image.putpixel((col, row), color)
     for name, x, y in BUILDINGS:
         shop = name == "shop"
         half = {"block": 6, "school": 9, "house": 3}.get(name.split("_")[0], 5)
-        col, row = (x - x0) // CITY_SCALE, (y1 - y) // CITY_SCALE
+        col, row = (x - x0) // cell, (y1 - y) // cell
         for i in range(-half, half + 1):
             for j in range(-4, 1):
                 if 0 <= col + i < size[0] and 0 <= row + j < size[1]:
                     edge = abs(i) == half or j in (-4, 0)
                     image.putpixel((col + i, row + j), (8, 8, 14, 255) if edge else
                                    (255, 76, 176, 255) if shop else (214, 170, 110, 255))
+    draw = ImageDraw.Draw(image)
+    spot = lambda x, y: ((x - x0) / cell, (y1 - y) / cell)
+    wire = [spot(*p) for p in station.POLES if found or p[0] > station.X1 + 700]
+    if len(wire) > 1:
+        draw.line(wire, fill=(96, 104, 132, 255))
+    for point in wire:
+        draw.point(point, fill=(188, 196, 220, 255))
+    if found:
+        draw.rectangle([*spot(station.X0, station.Y1), *spot(station.X1, station.Y0)], outline=(188, 196, 220, 255))
+        for x, y in (station.BIG, station.SMALL):
+            sx, sy = spot(x, y)
+            draw.rectangle([sx - 2, sy - 2, sx + 1, sy], fill=(232, 214, 61, 255))
+        sx, sy = spot(*station.BOOTH)
+        draw.rectangle([sx - 1, sy - 2, sx + 2, sy], fill=(214, 170, 110, 255))
     return arcade.Texture(image)
 
 
@@ -93,8 +115,16 @@ class Minimap:
         self.ctx = ctx
         self.land = terrain()
         self.city = city_terrain()
+        self.found, self.guard = False, None
+        self.guards = {name: icon(ICONS[name]) for name in GUARD}
         self.places = [(icon(ICONS[name]), position) for name, position in places]
         self.hero = icon(ICONS["hero"])
+
+    def mark(self, found, guard):
+        """Что уже разведано: подстанция и состояние сторожа."""
+        if found != self.found:
+            self.found, self.city = found, city_terrain(found)
+        self.guard = guard
 
     def corner(self, width, height):
         return width - WIDTH - 6, height - HEIGHT - 6
@@ -115,7 +145,7 @@ class Minimap:
         for line, text in enumerate(("нет", "сигнала")):
             pixel_text(text, left + WIDTH // 2, bottom + HEIGHT // 2 + 5 - line * 10, ACCENT).draw()
 
-    def draw_city(self, canvas, hero, clock):
+    def draw_city(self, canvas, hero, clock, pet=None):
         """Та же рамка, но посёлок по снимку дрона."""
         left, bottom = self.corner(*canvas.size)
         middle = left + WIDTH // 2, bottom + HEIGHT // 2
@@ -126,11 +156,16 @@ class Minimap:
         arcade.draw_lbwh_rectangle_filled(left, bottom, WIDTH, HEIGHT, (17, 34, 44, 255))
         origin = round((middle[0] - hx) * f) / f, round((middle[1] - hy) * f) / f
         arcade.draw_texture_rect(self.city, arcade.LBWH(*origin, self.city.width, self.city.height), pixelated=True)
-        if clock % 1.0 < 0.65:  # куда идти
+        self.watch(left, bottom, middle, hero, pet, CITY_SCALE, clock)
+        if clock % 1.0 < 0.65 and not pet:  # куда идти
             sx, sy = city_spot(SHOP_AT)
             x = min(left + WIDTH - 4, max(left + 4, origin[0] + sx))
             y = min(bottom + HEIGHT - 4, max(bottom + 4, origin[1] + sy))
             arcade.draw_lbwh_rectangle_filled(x - 2, y - 2, 4, 4, (255, 255, 255, 255))
+        if self.guard:
+            sx, sy = city_spot(station.BOOTH)
+            self.stamp(self.guards[self.guard], min(left + WIDTH - 4, max(left + 4, origin[0] + sx)),
+                       min(bottom + HEIGHT - 4, max(bottom + 4, origin[1] + sy)))
         if clock % 1.2 < 0.9:
             self.stamp(self.hero, *middle)
         self.ctx.scissor = None
@@ -159,7 +194,7 @@ class Minimap:
         pixel_text("КАРТА ПОСЁЛКА", w // 2, bottom + tall - 8, ACCENT).draw()  # подписи внутри карты, по лесу
         pixel_text("E — идём", w // 2, bottom + 8, TEXT).draw()
 
-    def draw(self, canvas, hero, clock):
+    def draw(self, canvas, hero, clock, pet=None):
         """Сама карта: прямо в окно, чтобы ползла по точкам экрана, а не прыгала крупными пикселями."""
         left, bottom = self.corner(*canvas.size)
         middle = left + WIDTH // 2, bottom + HEIGHT // 2
@@ -172,6 +207,7 @@ class Minimap:
         arcade.draw_lbwh_rectangle_filled(left, bottom, WIDTH, HEIGHT, (17, 34, 44, 255))
         arcade.draw_texture_rect(self.land, arcade.LBWH(*origin, self.land.width, self.land.height),
                                  pixelated=True)
+        self.watch(left, bottom, middle, hero, pet, SCALE, clock)
         for texture, position in self.places:  # дальние значки прижимаются к краю: видно, куда идти
             x, y = (o + round((p - c + EDGE) / SCALE) for o, p, c in zip(origin, position, CENTER))
             x = min(left + WIDTH - 4, max(left + 4, x))
@@ -180,6 +216,76 @@ class Minimap:
         if clock % 1.2 < 0.9:
             self.stamp(self.hero, *middle)
         self.ctx.scissor = None
+
+    def watch(self, left, bottom, middle, hero, pet, cell, clock):
+        """Туман в окошке: видно только вокруг героя и под дроном; дальний дрон прижат к краю."""
+        if not pet:
+            return
+        spot = lambda x, y: (middle[0] + (x - hero[0]) / cell, middle[1] + (y - hero[1]) / cell)
+        self.fog(left, bottom, WIDTH, HEIGHT, [(*middle, HERO_SIGHT / cell),
+                                               *((*spot(x, y), r / cell) for x, y, r in pet.sees())], 2)
+        x, y = spot(pet.x, pet.y)
+        self.blip(min(left + WIDTH - 3, max(left + 3, x)), min(bottom + HEIGHT - 3, max(bottom + 3, y)), pet, clock)
+
+    def fog(self, left, bottom, wide, tall, circles, step, dim=185):
+        """Темнота полосками по `step`, с дырами кругов."""
+        for row in range(0, tall, step):
+            y, seen = bottom + row + step / 2, []
+            for cx, cy, r in circles:
+                if abs(y - cy) < r:
+                    half = math.sqrt(r * r - (y - cy) ** 2)
+                    seen.append((cx - half - left, cx + half - left))
+            at = 0.0
+            for a, b in [*sorted(seen), (wide, wide)]:
+                if min(a, wide) > at:
+                    arcade.draw_lbwh_rectangle_filled(left + round(at), bottom + row, round(min(a, wide) - at),
+                                                      min(step, tall - row), (4, 8, 18, dim))
+                at = max(at, b)
+
+    def blip(self, x, y, pet, clock):
+        color = (130, 150, 170, 255) if pet.high or pet.away is not None else (120, 220, 255, 255)
+        if pet.battery > 60 or clock % 0.6 < 0.4:
+            arcade.draw_lbwh_rectangle_filled(x - 2, y - 1, 5, 3, color)
+            arcade.draw_lbwh_rectangle_filled(x - 1, y + 2, 3, 1, color)
+
+    def sheet(self, w, h, city):
+        """Крупная карта на холсте: (картинка, левый, нижний, масштаб, угол мира, мира в точке)."""
+        image, corner, cell = (self.city, CITY_AREA[:2], CITY_SCALE) if city else \
+            (self.land, (CENTER[0] - EDGE, CENTER[1] - EDGE), SCALE)
+        fit = min((w - 8) / image.width, (h - 8) / image.height)
+        scale = min(2, int(fit)) if fit >= 1 else fit
+        return image, round(w / 2 - image.width * scale / 2), round(h / 2 - image.height * scale / 2), \
+            scale, corner, cell
+
+    def world_at(self, w, h, city, x, y):
+        """Точка мира под курсором на крупной карте (или None, если мимо)."""
+        image, left, bottom, scale, (x0, y0), cell = self.sheet(w, h, city)
+        if 0 <= x - left < image.width * scale and 0 <= y - bottom < image.height * scale:
+            return x0 + (x - left) / scale * cell, y0 + (y - bottom) / scale * cell
+        return None
+
+    def command(self, w, h, city, hero, pet, clock):
+        """Крупная карта, на которой дрону показывают точку."""
+        image, left, bottom, scale, (x0, y0), cell = self.sheet(w, h, city)
+        wide, tall = round(image.width * scale), round(image.height * scale)
+        pixel_panel(left + wide // 2, bottom + tall // 2, wide + 6, tall + 6, PANEL, BORDER, cut=4)
+        arcade.draw_texture_rect(image, arcade.LBWH(left, bottom, wide, tall), pixelated=True)
+        spot = lambda x, y: (left + (x - x0) / cell * scale, bottom + (y - y0) / cell * scale)
+        self.fog(left, bottom, wide, tall, [(*spot(*hero), HERO_SIGHT / cell * scale),
+                                            *((*spot(x, y), r / cell * scale) for x, y, r in pet.sees())], 2, 120)  # целиться надо видя местность
+        inside = lambda x, y: (min(left + wide - 4, max(left + 4, x)), min(bottom + tall - 4, max(bottom + 4, y)))
+        if pet.post:
+            x, y = inside(*spot(*pet.post))
+            for dx, dy in ((-4, 0), (3, 0), (0, -4), (0, 3)):
+                arcade.draw_lbwh_rectangle_filled(x + dx, y + dy, 2, 2, ACCENT)
+        self.blip(*inside(*spot(pet.x, pet.y)), pet, clock)
+        if city and self.guard:
+            x, y = inside(*spot(*station.BOOTH))
+            self.stamp(self.guards[self.guard], x, y + 7)
+            pixel_text(GUARD[self.guard], x, y + 16, TEXT).draw()
+        self.stamp(self.hero, *inside(*spot(*hero)))
+        pixel_text("КУДА ЛЕТЕТЬ ДРОНУ", w // 2, bottom + tall - 8, ACCENT).draw()
+        pixel_text("клик — точка · отпустить M — закрыть", w // 2, bottom + 8, TEXT).draw()
 
     def stamp(self, texture, x, y):
         arcade.draw_texture_rect(texture, arcade.LBWH(x - texture.width // 2, y - texture.height // 2,

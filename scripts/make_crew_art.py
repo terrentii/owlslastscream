@@ -181,20 +181,25 @@ def crouch(img, depth):
     return out
 
 
+def moves(name, stand, pad=0):
+    """Кадры редких движений из стойки: {ключ из `src/idle.py`: картинка}. pad — запас сверху (шапка Сора)."""
+    if name == "urk":       # качает головой, плечи на месте
+        top = stand.getbbox()[1]
+        return {key: shifted(stand, (1, top, stand.width - 1, top + HEAD_ROWS), lambda y: dx)
+                for key, dx in (("left", -1), ("right", 1))}
+    if name == "sor":       # одна нога от колена, чем ниже, тем дальше
+        return {key: shifted(stand, (24, 40 + pad, 30, 48 + pad),
+                             lambda y: round(swing * min(1.0, (y - pad - 39) / 5)))
+                for key, swing in (("1", 1), ("2", 2))}
+    return {"1": crouch(stand, 1)}
+
+
 def idle():
     os.makedirs(PERSONS + "idle", exist_ok=True)
-    urk_stand = load("alien_urk/small/suit_idle0.png")
-    top = urk_stand.getbbox()[1]
-    for name, dx in (("left", -1), ("right", 1)):  # качает головой, плечи на месте
-        shifted(urk_stand, (1, top, urk_stand.width - 1, top + HEAD_ROWS), lambda y: dx).save(
-            f"{PERSONS}idle/urk_{name}.png")
-    sor = load("alien_sor/sor_light.png")
-    for name, swing in (("1", 1), ("2", 2)):  # одна нога от колена, чем ниже, тем дальше
-        shifted(sor, (24, 40, 30, 48), lambda y: round(swing * min(1.0, (y - 39) / 5))).save(
-            f"{PERSONS}idle/sor_{name}.png")
-    ness = load("alien_ness/ness_small.png")
-    crouch(ness, 1).save(PERSONS + "idle/ness_1.png")
-
+    for name, stand in (("urk", "alien_urk/small/suit_idle0"), ("sor", "alien_sor/sor_light"),
+                        ("ness", "alien_ness/ness_small")):
+        for key, frame in moves(name, load(f"{stand}.png")).items():
+            frame.save(f"{PERSONS}idle/{name}_{key}.png")
 
 
 # ---------- повороты к собеседнику ----------

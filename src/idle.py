@@ -18,11 +18,15 @@ MOVES = {
 
 class Fidget:
     def __init__(self, sprite, name):
-        self.sprite, self.rest = sprite, sprite.texture
-        keys = {key for key, _ in MOVES[name] if key}
-        frames = {key: arcade.load_texture(f"{PATH}{name}_{key}.png") for key in keys}
-        self.steps = [(frames.get(key, self.rest), seconds) for key, seconds in MOVES[name]]
+        self.sprite, self.name = sprite, name
+        self.load(f"{PATH}{name}_", sprite.texture)
         self.queue, self.left = [], random.uniform(1.0, PAUSE[1])  # чтобы не начали разом
+
+    def load(self, prefix, rest):
+        """Стойка и кадры движений; у одетых по-людски они свои."""
+        self.rest = rest
+        frames = {key: arcade.load_texture(f"{prefix}{key}.png") for key, _ in MOVES[self.name] if key}
+        self.steps = [(frames.get(key, rest), seconds) for key, seconds in MOVES[self.name]]
 
     def update(self, delta_time):
         self.left -= delta_time
