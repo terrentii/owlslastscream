@@ -44,11 +44,17 @@ class WorldView(arcade.View):
         super().on_resize(width, height)
         self.fit_camera()
 
+    moving, on_top = (), ()  # что рисовать вместе с героем: [(спрайт, линия земли)] и поверх всего
+
     def draw_world(self):
         raise NotImplementedError
 
     def draw_player(self):
-        self.draw_figures(self.alien)
+        """Герой и те, кто идёт вместе с ним: их слой не сдвигается, поэтому они не дрожат."""
+        feet = self.alien.bottom
+        behind = [s for s, line in self.moving if line >= feet]
+        ahead = [s for s, line in self.moving if line < feet]
+        self.draw_figures(*behind, self.alien, *ahead)
         self.arrow_list.draw(pixelated=True)
 
     def on_draw(self):
@@ -72,6 +78,8 @@ class WorldView(arcade.View):
             self.camera.use()
             self.draw_player()
             canvas.layer("ui")  # дальше всё в пикселях холста, поверх ёлок
+            if self.on_top:     # кто ближе всех к камере и никем не заслонён
+                self.draw_figures(*self.on_top)  # камера та же, что у героя; слой — уже верхний
             self.window.snow.draw()
             if not self.paused:
                 self.draw_hud(*canvas.size)

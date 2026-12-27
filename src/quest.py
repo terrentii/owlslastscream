@@ -4,7 +4,8 @@
 Стадия лежит в story_phases["map"]: нет → "asked" (Несс попросил) → "done" (настроено) →
 "scout" (Несс отправил проверить сигнал) → "seen" (увидел в Коле живых) → "gather" (рассказал Нессу, тот
 зовёт всех запускать дрон) → "drone" (команда собралась, дрон достан)
-→ "scouted" (дрон принёс пять снимков).
+→ "scouted" (дрон принёс пять снимков) → "raid" → "march" → "inside" → "dressed" → "raided"
+(вылазка за одеждой, см. `src/raid.py`).
 """
 import math
 
@@ -27,7 +28,12 @@ NESS = {
              "Так. Созови ребят, надо запускать **дрон**. Своими ногами туда пока не суёмся."],
     "gather": ["Зови **Сора** и **Урка**. А я пошёл за дроном, он у стенда."],
     "drone": ["Вот он, красавец. Вставай за **пульт** и запускай."],
-    "scouted": ["Снимки огонь. Теперь мы знаем, где у них что. Дай переварить, и подумаем про **маскировку**."],
+    "scouted": ["Снимки огонь. Видел витрину? **Одежда**. Без неё нам к ним вплотную не подойти.",
+                "Идём ночью, всей гурьбой. Переведи дрон у пульта в **автономный** режим: пусть сторожит сверху."],
+    "raid": ["Дрон — на автономный, и выдвигаемся. Тихо и вместе."],
+    "march": ["Веди. Я за тобой."], "inside": ["Тсс."],
+    "dressed": ["Всё, что нашли, разберём на **стенде**."],
+    "raided": ["Первые слова есть. Мало, но уже что-то."],
 }
 STEPS = ("Опрашиваем датчики…", "Считываем рельеф…", "Строим сетку…")
 SIGNAL_STEP = "Неизвестный сигнал…"
@@ -47,7 +53,8 @@ class MapQuest:
 
     @property
     def mapped(self):
-        return self.stage in ("done", "scout", "seen", "gather", "drone", "scouted")
+        return self.stage in ("done", "scout", "seen", "gather", "drone", "scouted", "raid", "march", "inside",
+                              "dressed", "raided")
 
     @property
     def busy(self):
@@ -56,8 +63,8 @@ class MapQuest:
     def talk(self):
         """Реплики Несса; первый разговор выдаёт задание."""
         lines = NESS[self.stage]
-        if self.stage in (None, "done", "seen"):
-            self._set({None: "asked", "done": "scout", "seen": "gather"}[self.stage])
+        if self.stage in (None, "done", "seen", "scouted"):
+            self._set({None: "asked", "done": "scout", "seen": "gather", "scouted": "raid"}[self.stage])
         return lines
 
     def saw_people(self):
@@ -72,6 +79,9 @@ class MapQuest:
         if name not in self.warned:
             self.view.story_phases["warned"] = [*self.warned, name]
             self.view.save_game()
+
+    def move_on(self, stage):
+        self._set(stage)
 
     def gathered(self):
         self._set("drone")

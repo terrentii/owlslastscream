@@ -321,3 +321,93 @@ assert spy.alarm(1.0) == 0
 spy.x, spy.y, spy.z = 0, 1000, 500.0
 assert spy.alarm(1.0) == 0
 print("OK alarm")
+
+# вылазка: команда тянется следом, дверь вскрывают только вместе, в магазине всё достижимо прыжками
+from src.raid import DOOR, Party
+from src.shop import ENTRY, HALL, ITEMS, STAIRS, STORE, WARDROBE, Shop
+
+mates = {n: arcade.Sprite("resources/persons/disguise/ness_idle.png", scale=3) for n in ("urk", "sor", "ness")}
+walkers = {n: type("W", (), {"frames": {1: [m.texture], -1: [m.texture]}, "front": m.texture, "rate": 10})()
+           for n, m in mates.items()}
+party = Party(type("C", (), {"sprites": mates, "walkers": walkers})(), lambda x, y: True)
+for n in range(600):
+    party.update(1 / 30, (DOOR[0] - 900 + min(n, 300) * 3, DOOR[1]), "march")
+assert party.together(DOOR) and party.at_door(DOOR)
+# идут все разом и ровно: пока герой идёт, каждый сдвигается каждый кадр примерно на его шаг
+steps = {f.name: [] for f in party.followers}
+hero_x = DOOR[0]
+for _ in range(90):
+    before = {f.name: f.sprite.center_x for f in party.followers}
+    hero_x += 5
+    party.update(1 / 60, (hero_x, DOOR[1]), "march")
+    for f in party.followers:
+        steps[f.name].append(f.sprite.center_x - before[f.name])
+for name, moves in steps.items():
+    assert all(2.5 < m < 8 for m in moves[30:]), (name, min(moves[30:]), max(moves[30:]))
+for _ in range(120):
+    party.update(1 / 60, DOOR, "march")
+party.pick_lock(DOOR)
+for _ in range(100):
+    party.update(1 / 30, DOOR, "march")
+assert party.open
+
+
+def go(shop, floor, x, seconds=30.0):
+    """Ногами игрока: по этажу и по лестницам (прыжков нет)."""
+    for _ in range(int(seconds * 60)):
+        if shop.stair is not None:
+            shop.update(1 / 60, 0, -1 if floor > shop.floor else 1)
+        elif shop.floor != floor:
+            down = floor > shop.floor
+            top, top_x, bottom, bottom_x = next(s for s in STAIRS if (s[0] if down else s[2]) == shop.floor)
+            at = top_x if down else bottom_x
+            if shop.stair_here():
+                shop.update(1 / 60, 0, -1 if down else 1)
+            else:
+                shop.update(1 / 60, 1 if at > shop.x else -1, -1 if shop.d > 12 else 0)
+        elif abs(x - shop.x) > 2:
+            shop.update(1 / 60, 1 if x > shop.x else -1)
+        else:
+            return True
+    return False
+
+
+shop = Shop()
+assert go(shop, HALL, ITEMS["flyer"][1]) and shop.action() == ("take", "flyer")
+shop.use()
+assert go(shop, STORE, WARDROBE[1]) and shop.action() == ("dress",), (shop.floor, shop.x, shop.stair)
+shop.use()
+for _ in range(700):
+    shop.update(1 / 60)
+assert shop.dressed
+for name in ("postcard", "manual"):
+    floor, x = ITEMS[name][:2]
+    assert go(shop, floor, x) and shop.action() == ("take", name), (name, shop.floor, shop.x)
+    shop.use()
+assert go(shop, HALL, ENTRY[1]) and shop.action() == ("leave",) and shop.use() == "leave"
+
+# спутники сами расходятся по делам, спускаются по лестницам и после переодевания устраиваются на складе
+other = Shop()
+spots = set()
+for n in range(2400):
+    other.update(1 / 60)
+    spots |= {(m.name, m.floor, round(m.x), m.pose) for m in other.mates if not m.walking}
+assert len(spots) >= 6 and {m.floor for m in other.mates} == {HALL}
+other.dressed = True
+for n in range(3600):
+    other.update(1 / 60)
+assert {m.floor for m in other.mates} == {STORE} and next(m for m in other.mates if m.name == "sor").pose == "sit"
+print("OK raid")
+
+# съёмка у таблички: разговор, полёт, карта
+from src.raid import SCAN_TIME, Scan
+
+scan = Scan()
+scan.update(0.1, True)
+assert scan.step == "talk"
+scan.update(0.1, False)
+assert scan.step == "fly"
+for _ in range(int(SCAN_TIME * 10) + 2):
+    scan.update(0.1, False)
+assert scan.step == "map"
+print("OK scan")

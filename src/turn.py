@@ -23,6 +23,15 @@ class Turner:
         self.textures = {step: frames[key] for step, key in POSES.items()} | {0: self.front}
         self.step, self.left = 0, 0.0
 
+    def wear(self, name):
+        """Виды поворота в людском."""
+        path = f"resources/persons/disguise/{name}_"
+        frames = {key: arcade.load_texture(f"{path}{key}.png") for key in set(POSES.values())}
+        self.front = self.fidget.rest = arcade.load_texture(f"{path}idle.png")
+        self.textures = {step: frames[key] for step, key in POSES.items()} | {0: self.front}
+        self.fidget.steps = [(self.front, seconds) for _, seconds in self.fidget.steps]
+        self.step = 0
+
     def update(self, delta_time, look_at=None):
         """look_at — куда смотреть (точка мира); None — отвернуться обратно и заняться своим."""
         target = side_of(look_at[0] - self.sprite.center_x, look_at[1] - self.sprite.center_y) if look_at else 0

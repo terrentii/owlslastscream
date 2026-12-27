@@ -20,14 +20,16 @@ SPOTS = {"ness": (-300, 890), "sor": (60, 830), "urk": (-460, 800)}
 ROUTES = {"urk": [(1000, 430)]}      # промежуточные точки, чтобы не идти сквозь корабль
 UNPACK_TIME, ALTITUDE = 2.5, 90
 RETURN_SPEED = 450                   # как летит сам домой
+GUARD_HEIGHT = 150                   # на этой высоте автономный дрон висит над героем
 SHOWN = 170                          # выше этого над землёй на плоской карте не рисуем: уйдёт за экран
 ENGINES = (-6, 3), (0, 2), (5, 3)    # свечение: сдвиг в пикселях холста от середины низа
 GLOW = (0.45, 1.0, 0.82)
 
 
-def walk_textures(name):
+def walk_textures(name, dressed=False):
     count = 18 if name == "urk" else 8
-    return {side: [arcade.load_texture(f"{PERSONS}walk/{name}_{way}{n}.png") for n in range(count)]
+    prefix = f"{PERSONS}disguise/{name}_walk_" if dressed else f"{PERSONS}walk/{name}_"
+    return {side: [arcade.load_texture(f"{prefix}{way}{n}.png") for n in range(count)]
             for side, way in ((1, "right"), (-1, "left"))}
 
 
@@ -35,7 +37,7 @@ class Walker:
     def __init__(self, name, sprite):
         self.sprite, self.front = sprite, sprite.texture
         self.frames = walk_textures(name)
-        self.rate = 20 if name == "urk" else 11  # кадров в секунду
+        self.rate = 18 if name == "urk" else 8   # кадров в секунду: около шага в полсекунды
         self.spot, self.route = SPOTS[name], [*ROUTES.get(name, []), SPOTS[name]]
         self.sent, self.clock, self.side = False, 0.0, 1
         self.home = sprite.position
@@ -97,6 +99,16 @@ class Crew:
         self.altitude, self.flying, self.time = 0.0, False, 0.0
         self.drone.ground = LANDING[1]  # по этой линии дрон встаёт в очередь отрисовки
         self.returning = None           # [x, y, высота] дрона, который сам летит домой
+        self.guard = None               # (x, y) героя, над которым дрон сторожит сам
+        self.dressed = False
+
+    def wear(self):
+        """Переоделись: ходьба и стойка — в людском."""
+        self.dressed = True
+        for name, walker in self.walkers.items():
+            walker.frames = walk_textures(name, True)
+            walker.front = arcade.load_texture(f"{PERSONS}disguise/{name}_idle.png")
+            walker.sprite.texture = walker.front
 
     def send_home(self, x, y, z):
         self.returning, self.flying, self.unpacked = [x, y, z], False, UNPACK_TIME
@@ -128,7 +140,11 @@ class Crew:
     def update(self, delta_time, stage, warned, talking):
         """Возвращает True в тот момент, когда все собрались и дрон достан."""
         self.time += delta_time
-        if stage not in ("gather", "drone", "scouted"):
+        if stage in ("march", "inside", "dressed"):  # команда в пути: ею управляет `src/raid.py`
+            self.unpacked = UNPACK_TIME
+            self._drone(delta_time)
+            return False
+        if stage not in ("gather", "drone", "scouted", "raid", "raided"):
             if self.walkers["ness"].sent:  # квест сбросили: всё по местам
                 for walker in self.walkers.values():
                     walker.sprite.position, walker.sprite.texture = walker.home, walker.front
@@ -136,7 +152,8 @@ class Crew:
             return False
         for name in ("ness", *TO_WARN):
             walker = self.walkers[name]
-            if stage != "gather" and not walker.arrived:
+            if stage != "gather" and (not walker.arrived or stage == "raided" and walker.sprite.position !=
+                                      (walker.spot[0], walker.spot[1] + walker.sprite.height / 2)):
                 walker.finish()
             elif (name == "ness" or name in warned) and talking != name:
                 walker.sent = True
@@ -152,7 +169,9 @@ class Crew:
     def _drone(self, delta_time):
         k = self.unpacked / UNPACK_TIME
         self.box.texture = self.opened if self.unpacked else self.closed
-        if not self.returning:
+        if self.guard:
+            self.altitude = min(GUARD_HEIGHT, self.altitude + delta_time * 90)
+        elif not self.returning:
             self.altitude = min(ALTITUDE, max(0.0, self.altitude + delta_time * (90 if self.flying else -90)))
         # из ящика вверх и по дуге на землю рядом
         x = BOX[0] + (LANDING[0] - BOX[0]) * k
@@ -160,6 +179,8 @@ class Crew:
         hop = math.sin(math.pi * k) * 110
         if self.returning:
             x, ground = self.returning[:2]
+        elif self.guard:
+            x, ground = self.guard[0] + 105, self.guard[1] + 24  # висит рядом, без болтанки
         bob = math.sin(self.time * 2.4) * 2 * WORLD_SCALE if self.altitude else 0
         self.drone.ground = ground
         self.drone.texture = self.drone_frames[int(self.time * (10 if self.altitude else 2)) % 2]
@@ -182,7 +203,7 @@ class Crew:
         found = [self.box]
         if self.drone_out:
             found.append(self.drone)
-        if stage in ("drone", "scouted"):
+        if stage not in (None, "asked", "done", "scout", "seen", "gather"):
             found.append(self.pad)
         return found
 

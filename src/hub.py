@@ -14,6 +14,12 @@ NOTES = [  # (кто внёс, что); новые пометки по сюже�
     ("Сор", "Север Прародины, сейчас полярная ночь. Равнина, кругом хвойный лес. "
             "Земля промёрзла: копать придётся с подогревом."),
 ]
+WORDS = {  # что разобрали по находкам: {находка: [(слово, догадка)]}
+    "flyer": [("СКИДКА", "крупно и ярко: приманка для прохожих"), ("КУРТКИ", "то, что на нас: верхняя одежда")],
+    "postcard": [("С НОВЫМ ГОДОМ", "пожелание к празднику; рядом нарисовано дерево"),
+                 ("ЦЕЛУЮ", "стоит в конце: знак расположения")],
+    "manual": [("ВЕНТИЛЯТОР", "машина, гонящая воздух"), ("НЕ ВКЛЮЧАТЬ", "запрет: рядом знак опасности")],
+}
 NESS_NOTE = "Погоди... Что это там, на востоке? Очень любопытно. Подойди, обсудим."
 CPS = 17  # букв в секунду: Несс пишет прямо сейчас
 ALERT = (240, 120, 110, 255)
@@ -75,7 +81,14 @@ class Hub:
     def page(self, name):
         self.name = name
         if name == "main":
-            items = [Item("Настройки", lambda: self.page("settings")), Item("Выйти", self.close)]
+            items = [Item("Настройки", lambda: self.page("settings"))]
+            if self.quest.stage == "dressed":
+                items.append(Item("Разобрать находки", self.analyse))
+            if self.quest.stage == "raided":
+                items.append(Item("Словарик", lambda: self.page("words")))
+            items.append(Item("Выйти", self.close))
+        elif name == "words":
+            items = [Item("Назад", lambda: self.page("main"))]
         else:
             items = [Item("Настроить сетку", self.quest.start), Item("Назад", lambda: self.page("main"))]
         self.menu = Menu(items)
@@ -85,6 +98,10 @@ class Hub:
         self.canvas.fit()
         w, h = self.canvas.size
         self.menu.layout(56, h - 48, 92)
+
+    def analyse(self):
+        self.quest.move_on("raided")
+        self.page("words")
 
     def key(self, key):
         if key in (arcade.key.ESCAPE, arcade.key.E):
@@ -102,7 +119,8 @@ class Hub:
     @property
     def status(self):
         return {None: "Сетка не настроена", "asked": "Несс ждёт настройку сетки",
-                "done": "Пойман сигнал: Несс ждёт", "scout": "Сигнал на востоке", "seen": "На востоке есть живые", "gather": "Идёт сбор команды", "drone": "Дрон готов", "scouted": "Снимки получены"}[self.quest.stage]
+                "done": "Пойман сигнал: Несс ждёт", "scout": "Сигнал на востоке", "seen": "На востоке есть живые", "gather": "Идёт сбор команды", "drone": "Дрон готов", "scouted": "Снимки получены", "raid": "Дрон ждёт автономного режима",
+                "march": "Вылазка", "inside": "Вылазка", "dressed": "Есть что разобрать", "raided": "Словарик начат"}[self.quest.stage]
 
     def draw_scan(self, left, bottom, size):
         """Во время настройки по наброску идёт луч; где пойман сигнал — расходятся кольца."""
@@ -123,6 +141,16 @@ class Hub:
         for px, py in dots:
             if left <= px < left + size and bottom <= py < bottom + size:
                 arcade.draw_lbwh_rectangle_filled(px, py, 1, 1, ALERT)
+
+    def draw_words(self, left, top, width):
+        """Словарик: слово их языка и догадка, что оно значит."""
+        y = top - 6
+        for word, guess in (pair for pairs in WORDS.values() for pair in pairs):
+            pixel_text(word, left, y, ACCENT, anchor_x="left").draw()
+            body = pixel_text(guess, left + 4, y - 4, TEXT, anchor_x="left", multiline=True, width=width - 4)
+            body.anchor_y = "top"
+            body.draw()
+            y -= body.content_height + 9
 
     def draw(self):
         if not self.open:
@@ -145,8 +173,11 @@ class Hub:
             self.menu.draw()
 
             pixel_panel(middle, h // 2 - 8, size + 8, size + 8, PANEL, EDGE, cut=4)
-            draw_texture(self.sketches[size, grid], middle, h // 2 - 8)
-            self.draw_scan(middle - size // 2, h // 2 - 8 - size // 2, size)
+            if self.name == "words":
+                self.draw_words(middle - size // 2, h // 2 - 8 + size // 2, size)
+            else:
+                draw_texture(self.sketches[size, grid], middle, h // 2 - 8)
+                self.draw_scan(middle - size // 2, h // 2 - 8 - size // 2, size)
 
             left = w - side - 8
             pixel_panel(left + side // 2, h // 2 - 10, side, h - 40, PANEL, EDGE, cut=4)

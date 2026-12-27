@@ -33,6 +33,17 @@ class RunningAlien(arcade.Sprite):
         self.time_since_last_frame = 0
         self.frames_per_second = 24
 
+    def wear(self, hood=False):
+        """Людская куртка (те же кадры, что в скафандре); с капюшоном или без."""
+        path = "resources/persons/disguise/hero_"
+        for way, frames in (("right", "running_textures_right"), ("left", "running_textures_left")):
+            prefix = f"{path}{'hood' if hood else ''}{way}"
+            setattr(self, frames, [arcade.load_texture(f"{prefix}{n}.png") for n in range(18)])
+        stand = arcade.load_texture(f"{path}{'hood3' if hood else 'idle'}.png")
+        self.idle_texture_right = self.idle_texture_left = stand
+        self.current_frame = 0
+        self.texture = stand
+
     def update_animation(self, delta_time):
         # Анимация
         moving = abs(self.change_x) > 0 or abs(self.change_y) > 0

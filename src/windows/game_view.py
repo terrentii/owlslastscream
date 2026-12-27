@@ -14,6 +14,8 @@ from src.light import Light
 from src.minimap import Minimap
 from src.pixel import WORLD_SCALE
 from src.quest import SIGNAL_PLACE, MapQuest
+from src.raid import DISGUISED, DOOR, MARCH, SCAN_AT, SCAN_LINES, SCAN_TIME, Party, Scan
+from src.windows.shop_view import ShopView
 from src.ui import EDGE, PANEL, TEXT, pixel_panel, pixel_text
 from src.turn import Turner
 from src.settings import settings
@@ -26,6 +28,7 @@ import os
 import time
 
 BOOST, BOOST_TIME = 1.8, 5.0
+HOOD_TIME, HOOD_SPEED = 0.45, 0.6   # сколько надевается капюшон и как замедляет
 LAUNCH_TIME = 1.4
 DRONE = ("drone", "scouted")  # стадии, когда пульт работает
 
@@ -120,6 +123,10 @@ class GameView(WorldView):
         self.launching = 0.0
         self.data_left = 0.0  # сколько ещё показывать «данные получены»
         self.world3d = None  # мир для дрона строится при первом взлёте
+        self.party = Party(self.crew, self.walkable)
+        self.scan = None  # идёт ли съёмка местности
+        self.disguised, self.hood, self.hooding = False, False, 0.0
+        self.hood_frames = [arcade.load_texture(f"resources/persons/disguise/hero_hood{n}.png") for n in range(4)]
 
         # Фонарики
         keep_clear = [(0, 0), (-240, 0), (240, 0), self.ness.position, self.sor.position, (settings.width // 2, settings.height // 2)]
@@ -183,13 +190,49 @@ class GameView(WorldView):
         base = lambda t: getattr(t, "ground", t.bottom)  # летящий дрон встаёт в очередь по земле под ним
         things = sorted(trees + things, key=lambda t: -base(t))
         feet = self.alien.bottom
+        things = self.split_moving(things, base, feet)
         self.draw_figures(*(t for t in things if base(t) >= feet))
         canvas.layer("front")
         hero = ((self.alien.center_x - left) / WORLD_SCALE, (self.alien.center_y - bottom) / WORLD_SCALE, 34.0)
         self.draw_figures(*(t for t in things if base(t) < feet), fade=(self.spaceship, *self.town.buildings), hole=hero)
 
+    def movers(self):
+        """Кто сейчас идёт или летит рядом: им нельзя дрожать относительно героя."""
+        found = [s for name, s in self.crew.sprites.items()
+                 if self.quest.stage in MARCH or self.crew.walking(name)]
+        if self.crew.guard or self.crew.returning:
+            found.append(self.crew.drone)
+        return found
+
+    def split_moving(self, things, base, feet):
+        """Вынимает идущих из мира в слой героя. Кто заслонён стоящим, остаётся позади него."""
+        moving, on_top, rest = [], [], []
+        movers = self.movers()
+
+        def covered(sprite, nearer):
+            return any(t is not sprite and t not in movers and base(t) < base(sprite) and nearer(base(t))
+                       and t.left < sprite.right and t.right > sprite.left
+                       and t.bottom < sprite.top and t.top > sprite.bottom for t in things)
+
+        for thing in things:
+            if thing not in movers:
+                rest.append(thing)
+            elif base(thing) >= feet:       # позади героя
+                if covered(thing, lambda line: line >= feet):
+                    rest.append(thing)
+                else:
+                    moving.append((thing, base(thing)))
+            elif covered(thing, lambda line: line < feet):
+                moving.append((thing, base(thing)))  # перед героем, но за чем-то ближним
+            else:
+                on_top.append(thing)
+        self.moving, self.on_top = moving, on_top
+        return rest
+
     def partner(self):
         """Кто из команды стоит рядом (или None)."""
+        if self.quest.stage in MARCH:  # на ходу не болтаем: реплики и так звучат
+            return None
         distance, name = min(((arcade.get_distance_between_sprites(self.alien, turner.sprite), name)
                               for name, turner in self.turners.items() if not self.crew.walking(name)),
                              default=(math.inf, None))
@@ -197,6 +240,10 @@ class GameView(WorldView):
 
     def interact(self):
         """E: вести разговор дальше, начать его или сесть за компьютер."""
+        if self.scan and not self.dialogue.who:
+            if self.scan.step == "map":
+                self.scan.step = "done"
+            return
         if self.dialogue.who:
             who = self.dialogue.who
             self.dialogue.advance()
@@ -206,6 +253,12 @@ class GameView(WorldView):
             lines = self.ness_lines() if who == "ness" else self.crew_lines(who)
             self.dialogue.above = self.turners[who].sprite.center_y < self.alien.center_y - 40
             self.dialogue.open(who, lines)
+        elif self.quest.stage == "march" and self.party.at_door(self.feet):
+            self.party.pick_lock(self.feet)
+        elif self.quest.stage == "raid" and self.crew.near_pad(self.alien.position):
+            self.quest.move_on("march")  # дрон уходит сторожить сам, команда выдвигается
+            self.party.trail = []
+            self.party.say("sor", "Дрон молчит — значит, чисто. Пошли.")
         elif self.quest.stage in DRONE and self.crew.near_pad(self.alien.position):
             if not self.launching:
                 self.crew.flying, self.launching = True, LAUNCH_TIME
@@ -272,14 +325,99 @@ class GameView(WorldView):
         if air["landed"] and self.crew.near_pad(self.alien.position):
             self.deliver(air["photos"])
 
+    @property
+    def feet(self):
+        return self.alien.center_x, self.alien.bottom
+
+    def leave_shop(self):
+        """Вышли из «Жакетов» переодетыми: все у двери, впереди дорога домой."""
+        self.quest.move_on("dressed")
+        self.alien.position = DOOR[0], DOOR[1] + self.alien.height / 2
+        self.party = Party(self.crew, self.walkable)
+        self.party.say("urk", "Обратно тем же путём. Спокойно, мы тут «свои».")
+        self.window.switch_view("game")
+
+    def toggle_hood(self):
+        if self.disguised and not self.hooding:
+            self.hood, self.hooding = not self.hood, HOOD_TIME
+            if not self.hood:
+                self.alien.wear(False)
+
+    def update_raid(self, delta_time):
+        """Переодевание, капюшон, команда в пути. True — ушли в магазин."""
+        stage = self.quest.stage
+        if stage in DISGUISED and not self.disguised:
+            self.disguised = True
+            self.alien.wear()
+            self.crew.wear()
+            for name, turner in self.turners.items():
+                turner.wear(name)
+        elif stage not in DISGUISED and self.disguised:  # квест сбросили: всё заново
+            self.disguised = self.hood = False
+            self.window.views.pop("game", None)
+            self.window.switch_view("game")
+            return True
+        if self.hooding:  # капюшон поднимается по кадрам
+            self.hooding = max(0.0, self.hooding - delta_time)
+            if not self.hooding:
+                self.alien.wear(self.hood)
+        self.crew.guard = self.feet if stage in ("march", "dressed") else None
+        if stage == "march":
+            self.update_scan(delta_time)
+        if stage in ("march", "dressed"):
+            self.party.update(delta_time, self.feet, stage)
+            if stage == "march" and self.party.open:
+                self.party.lock = None
+                self.quest.move_on("inside")
+                stage = "inside"
+        if stage == "inside":
+            self.left_pressed = self.right_pressed = self.up_pressed = self.down_pressed = False
+            self.window.views["shop"] = ShopView(self.window, self)
+            self.window.switch_view("shop")
+            return True
+        return False
+
+    def update_scan(self, delta_time):
+        """У таблички «Кола» все встают, пока дрон снимает местность и собирается карта."""
+        if self.scan is None:
+            if not self.story_phases.get("city_map") and self.alien.center_x >= SCAN_AT[0]:
+                self.scan = Scan()
+                self.dialogue.above = False
+                self.dialogue.open("hero", SCAN_LINES)
+            return
+        self.scan.update(delta_time, bool(self.dialogue.who))
+        if self.scan.step == "fly":
+            east, north = self.scan.drone()
+            self.crew.guard = SCAN_AT[0] + east - 105, SCAN_AT[1] + north - 24
+        elif self.scan.step == "done":
+            self.story_phases["city_map"] = True
+            self.scan = None
+            self.save_game()
+            self.party.say("urk", "Карта есть. До одежды — по дороге и направо. Идём.")
+
+    def draw_bark(self, w, h):
+        """Шёпот над головой того, кто говорит."""
+        if not (self.party.bark_left and self.quest.stage in ("march", "dressed")):
+            return
+        who, text = self.party.bark
+        sprite = {"urk": self.urk, "sor": self.sor, "ness": self.ness}[who]
+        x = (sprite.center_x - self.alien.center_x) / WORLD_SCALE + w / 2
+        y = (sprite.top - self.alien.center_y) / WORLD_SCALE + h / 2 + 8
+        line = pixel_text(f"{ {'urk': 'Урк', 'sor': 'Сор', 'ness': 'Несс'}[who]}: {text}", 0, 0, TEXT)
+        wide = line.content_width + 10
+        line.x = round(min(w - wide / 2 - 3, max(wide / 2 + 3, x)))  # не дальше краёв экрана
+        line.y = round(min(h - 30, max(34, y)))
+        pixel_panel(line.x, line.y, wide, 12, PANEL, EDGE)
+        line.draw()
+
     def walkable(self, x, y):
         return (self.forest.free(x, y) and self.camps.free(x, y) and self.town.free(x, y)
                 and self.crew.free(x, y))
 
     @property
     def scanned(self):
-        """Мини-карта показывает только отсканированное: в Коле вместо неё «нет сигнала»."""
-        return self.quest.mapped and self.alien.center_x < CITY_EDGE
+        """Мини-карта есть там, где местность отсканирована: лес — по сетке, посёлок — по снимку дрона."""
+        return self.quest.mapped and (self.alien.center_x < CITY_EDGE or bool(self.story_phases.get("city_map")))
 
     def draw_hud(self, w, h):
         child = self.town.child
@@ -288,6 +426,25 @@ class GameView(WorldView):
             y = (child.top - self.alien.center_y) / WORLD_SCALE + h / 2 + 4 + int(self.town.time * 6) % 4
             if 0 < x < w and 0 < y < h:
                 pixel_text("ха-ха!", x, y, TEXT).draw()
+        self.draw_bark(w, h)
+        if self.scan and self.scan.step == "fly":
+            k = self.scan.time / SCAN_TIME
+            if int(self.scan.time * 2.5) != int((self.scan.time - 1 / 30) * 2.5):  # щелчки затвора
+                arcade.draw_lbwh_rectangle_filled(0, 0, w, h, (220, 240, 255, 60))
+            pixel_panel(w // 2, 24, 150, 22, PANEL, EDGE)
+            pixel_text("Дрон снимает местность…", w // 2, 29, TEXT).draw()
+            for i in range(24):
+                color = (118, 235, 190, 255) if i < k * 24 else (40, 70, 86, 255)
+                arcade.draw_lbwh_rectangle_filled(w // 2 - 48 + i * 4, 17, 3, 3, color)
+        if self.quest.stage == "march":
+            goal = "Урк вскрывает замок…" if self.party.lock is not None else "К «Жакетам», всем вместе"
+            pixel_panel(66, h - 13, 124, 15, PANEL, EDGE)
+            pixel_text(goal, 66, h - 13, TEXT).draw()
+        elif self.quest.stage == "dressed":
+            pixel_panel(66, h - 13, 124, 15, PANEL, EDGE)
+            pixel_text("Домой, к стенду", 66, h - 13, TEXT).draw()
+        if self.disguised:
+            pixel_text("H — снять капюшон" if self.hood else "H — надеть капюшон", w - 46, 8, EDGE).draw()
         if self.quest.stage == "gather":
             done = sum(name in self.quest.warned for name in TO_WARN)
             text = f"Предупредить экипаж: {done}/{len(TO_WARN)}" if done < len(TO_WARN) else "Все идут к стенду"
@@ -310,14 +467,19 @@ class GameView(WorldView):
         if self.dialogue.who == "hero":
             pixel_panel(w // 2, h - 12, 76, 13, PANEL, EDGE)
             pixel_text("E — дальше", w // 2, h - 12, TEXT).draw()
-        if self.scanned:
+        if self.scan and self.scan.step == "map":
+            pass  # на весь экран уже развёрнута новая карта
+        elif self.scanned:
             self.minimap.frame(w, h)
         elif self.quest.mapped:
             self.minimap.lost(w, h, self.clock)
         self.quest.draw(w, h, self.alien.position)
         prompt = None
-        if not (self.dialogue.who or self.hub.open or self.quest.notice or self.launching):
-            prompt = "E — поговорить" if self.partner() else \
+        if not (self.dialogue.who or self.hub.open or self.quest.notice or self.launching or self.scan):
+            prompt = "E — вскрыть дверь" if self.quest.stage == "march" and self.party.at_door(self.feet) \
+                and self.party.lock is None else \
+                "E — дрон на автономный" if self.quest.stage == "raid" and self.crew.near_pad(self.alien.position) else \
+                "E — поговорить" if self.partner() else \
                 ("E — перехватить дрон" if self.crew.returning else "E — запустить дрон") \
                 if self.quest.stage in DRONE and self.crew.near_pad(self.alien.position) else \
                 "E — компьютер" if self.quest.near(self.alien.position) else None
@@ -331,9 +493,13 @@ class GameView(WorldView):
         if self.hub.open:
             self.hub.draw()
             return
-        if self.scanned:
-            self.minimap.draw(canvas, self.alien.position, self.clock)
+        if self.scanned and not (self.scan and self.scan.step == "map"):
+            draw = self.minimap.draw_city if self.alien.center_x >= CITY_EDGE else self.minimap.draw
+            draw(canvas, self.alien.position, self.clock)
         self.dialogue.draw()
+        if self.scan and self.scan.step == "map":  # поверх всех панелей и реплик
+            canvas.screen_camera.use()
+            self.minimap.big(*canvas.size, self.alien.position, self.clock)
 
     def on_update(self, delta_time):
         if self.paused:
@@ -373,9 +539,15 @@ class GameView(WorldView):
                                                        air if air and not air["landed"] else None)
                 self.window.switch_view("drone")
                 return
+        if self.hood or self.hooding:  # в капюшоне не разбежишься; пока надевает — стоит
+            k = 0.0 if self.hooding else HOOD_SPEED
+            self.alien.change_x *= k
+            self.alien.change_y *= k
         self.quest.update(delta_time)
         self.update_drone(delta_time)
-        if self.hub.open or self.quest.busy or (self.town.visit.scripted and self.dialogue.who):  # герой стоит
+        if self.update_raid(delta_time):
+            return
+        if self.hub.open or self.quest.busy or self.scan or (self.town.visit.scripted and self.dialogue.who):  # герой стоит
             self.alien.change_x = self.alien.change_y = 0
 
         # Обновление позиций
@@ -386,13 +558,17 @@ class GameView(WorldView):
         if self.crew.update(delta_time, self.quest.stage, self.quest.warned, self.dialogue.who):
             self.quest.gathered()
         for name, turner in self.turners.items():  # собеседник смотрит на героя
-            if self.crew.walking(name):
+            if self.crew.walking(name) or self.quest.stage in MARCH:
                 turner.step = 0
             else:
                 turner.update(delta_time, self.alien.position if self.dialogue.who == name else None)
         start_x, start_y = self.alien.position
         self.alien_list.update()
         self.alien.update_animation(delta_time * (BOOST if self.boost else 1))
+        if self.hooding:  # кадры подъёма (или опускания) капюшона
+            k = 1 - self.hooding / HOOD_TIME
+            step = min(3, int((k if self.hood else 1 - k) * 4))
+            self.alien.texture = self.hood_frames[step]
         # лес и стволы: по осям порознь, чтобы вдоль кромки скользить, а не застревать
         feet = self.alien.bottom - self.alien.center_y + 4
         x, y = self.alien.position
@@ -425,7 +601,7 @@ class GameView(WorldView):
             self.alien.center_y -= self.alien.change_y
 
         # коллизия с командой: мешает только подходить ближе, чтобы идущий не запер героя
-        for mate in (self.ness, self.sor, self.urk):
+        for mate in () if self.quest.stage in MARCH else (self.ness, self.sor, self.urk):
             if arcade.check_for_collision(self.alien, mate):
                 after = math.dist(self.alien.position, mate.position)
                 before = math.dist((self.alien.center_x - self.alien.change_x,
@@ -465,6 +641,8 @@ class GameView(WorldView):
             self.delete_save()
         elif key == arcade.key.E and not self.paused:
             self.interact()
+        elif key == arcade.key.H and not self.paused:
+            self.toggle_hood()
 
         elif key == arcade.key.LEFT or key == arcade.key.A:
             self.left_pressed = True
