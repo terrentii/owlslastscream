@@ -71,6 +71,39 @@ class Pen:
         self.img.save(f"{OUT}{name}.png")
 
 
+class Scaled:
+    """ImageDraw, умножающий координаты: рисунок вырастает, а линии остаются в один пиксель."""
+
+    def __init__(self, draw, k):
+        self.real, self.k, self.fontmode = draw, k, "1"
+        draw.fontmode = "1"
+
+    def at(self, points):
+        if isinstance(points[0], (int, float)):
+            return [round(v * self.k) for v in points]
+        return [(round(x * self.k), round(y * self.k)) for x, y in points]
+
+    def polygon(self, points, **options):
+        self.real.polygon(self.at(points), **options)
+
+    def line(self, points, width=1, **options):
+        self.real.line(self.at(points), width=max(1, round(width * self.k)), **options)
+
+    def point(self, xy, **options):
+        x, y = self.at(xy)
+        size = 1 if self.k > 1 else 0  # при уменьшении точка остаётся точкой
+        self.real.rectangle([x, y, x + size, y + size], **options)
+
+    def rectangle(self, box, **options):
+        self.real.rectangle(self.at(box), **options)
+
+    def ellipse(self, box, **options):
+        self.real.ellipse(self.at(box), **options)
+
+    def text(self, xy, text, font, **options):
+        self.real.text(self.at(xy), text, font=font.font_variant(size=round(font.size * self.k / 8) * 8), **options)
+
+
 def container(pen, x, base, w, h, d):
     """Инопланетный контейнер: тёмный корпус, бирюзовая защёлка, обвязка."""
     pen.box(x, base, w, h, d, HULL)
@@ -137,10 +170,12 @@ def console(rise, tick, name):
 
 
 def antenna(step, steps=12):
-    """Тренога с тарелкой: тарелка медленно водит из стороны в сторону, огонёк мигает."""
+    """Мембрана связи на треноге: тугой диск в обойме дрожит, от него расходятся волны.
+
+    Вместо радиоантенны: пришельцы говорят ультразвуком. Смотрит на восток, на город.
+    """
     pen = Pen(46, 76)
-    base, top = 75, 32
-    turn = math.sin(step / steps * math.tau)  # -1..1: смотрит влево .. вправо
+    base, top = 75, 34
     for foot, shade in (((31, base - 7), METAL[1]), ((8, base - 1), METAL[0]), ((37, base), METAL[0])):
         pen.line([(22, base - 20), foot], INK, 4, 0.5)
         pen.line([(22, base - 20), foot], shade, 2, 0.5)
@@ -150,21 +185,21 @@ def antenna(step, steps=12):
     pen.box(16, base - 24, 11, 9, 5, HULL)
     pen.draw.point((20, base - 29), fill=(*TEAL, 255))
     pen.draw.point((23, base - 29), fill=(*(TEAL if step % 4 < 2 else TEAL_DIM), 255))
-    # тарелка: чем сильнее повёрнута вбок, тем уже овал
-    cx, cy = 22 + round(5 * turn), 24
-    half = 15 - round(6 * abs(turn))
-    tilt = round(4 * turn)
-    rim = [(cx + half * math.cos(a / 18 * math.tau), cy + 12 * math.sin(a / 18 * math.tau) - tilt * math.cos(a / 18 * math.tau))
-           for a in range(18)]
-    pen.shape(rim, METAL[2], 0.5)
-    pen.shape([((x - cx) * 0.72 + cx + turn * 2, (y - cy) * 0.72 + cy + 1) for x, y in rim], METAL[0], 0.3, METAL[1])
-    focus = (cx + turn * 14, cy - 3)
-    for from_y in (cy - 8, cy + 9):
-        pen.line([(cx + turn * 2, from_y), focus], METAL[1], amp=0.2)
-    pen.oval((focus[0] - 2, focus[1] - 2, focus[0] + 2, focus[1] + 2), HULL[0])
-    pen.line([(cx - turn * 3, cy - 12), (cx - turn * 3 - 1, 4)], INK)
-    blink = step in (0, 1)
-    pen.oval((cx - turn * 3 - 3, 1, cx - turn * 3 + 1, 5), (255, 90, 80) if blink else RED)
+    cx, cy = 20, 22
+    pulse = (0, 1, 1, 0)[step % 4]                      # диск чуть выгибается
+    pen.oval((cx - 13, cy - 14, cx + 9, cy + 14), HULL[1])          # обойма
+    pen.oval((cx - 8, cy - 13, cx + 12, cy + 13), HULL[2])
+    pen.oval((cx - 6 - pulse, cy - 11, cx + 10 + pulse, cy + 11), METAL[2])   # мембрана
+    pen.oval((cx - 2 - pulse, cy - 7, cx + 7 + pulse, cy + 7), METAL[1], METAL[0])
+    pen.oval((cx + 1, cy - 2, cx + 4 + pulse, cy + 2), TEAL_DIM)
+    for x, y in ((cx - 10, cy - 7), (cx - 10, cy + 7)):
+        pen.draw.point((x, y), fill=(*METAL[2], 255))
+    for n in range(2):                                   # волны бегут в сторону луча
+        r = 4 + (step % 4) * 2 + n * 7
+        if cx + 8 + r < 45:
+            pen.draw.arc([cx + 8 - r, cy - r, cx + 8 + r, cy + r], -38, 38, fill=(*TEAL_DIM, 255))
+    pen.line([(cx - 3, cy - 14), (cx - 4, 4)], INK)
+    pen.oval((cx - 6, 1, cx - 2, 5), (255, 90, 80) if step in (0, 1) else RED)
     pen.save(f"antenna{step}")
 
 
@@ -292,6 +327,53 @@ def work_lamp():
     pen.save("work_lamp")
 
 
+def drone(n):
+    """Дрон: летающий диск — это двигатель, а сверху выпирает промышленная камера."""
+    pen = Pen(30, 23)
+    pen.img = Image.new("RGBA", (23, 18))
+    pen.draw = Scaled(ImageDraw.Draw(pen.img), 0.75)
+    pen.oval([1, 12, 28, 20], HULL[0])                      # низ диска
+    pen.oval([1, 10, 28, 17], HULL[1])                      # верх диска
+    pen.oval([6, 11, 23, 16], HULL[0])
+    for x, y in ((7, 19), (15, 20), (22, 19)):              # свечение из-под кромки
+        pen.draw.line([(x - 1, y), (x + 1, y)], fill=(*TEAL, 255) if (x // 7 + n) % 2 else (*TEAL_DIM, 255))
+    pen.shape([(11, 14), (19, 14), (17, 11), (12, 11)], METAL[0], 0.2)     # опора камеры
+    pen.box(8, 11, 11, 7, 4, (METAL[0], HULL[0], METAL[1]))                # корпус камеры
+    pen.shape([(19, 5), (23, 5), (23, 10), (19, 10)], HULL[1], 0.2)        # объектив торчит вперёд
+    pen.shape([(23, 4), (26, 4), (26, 11), (23, 11)], METAL[1], 0.2)
+    pen.draw.rectangle([25, 6, 25, 9], fill=(*TEAL, 255))
+    pen.draw.point((11, 7), fill=(*RED, 255))
+    pen.line([(8, 7), (5, 9), (6, 13)], INK, 1, 0.6)        # кабель
+    pen.save(f"drone{n}")
+
+
+def drone_box(opened):
+    pen = Pen(40, 34)
+    base = 33
+    pen.box(1, base, 26, 16, 11, HULL)
+    pen.line([(4, base - 11), (24, base - 10)], (32, 30, 46))
+    if opened:  # крышка откинута назад, внутри темно
+        pen.shape([(3, base - 17), (27, base - 17), (36, base - 23), (12, base - 23)], (20, 18, 30), 0.3)
+        pen.shape([(12, base - 23), (36, base - 23), (38, base - 32), (15, base - 31)], HULL[2], 0.6)
+    else:
+        pen.shape([(12, base - 16), (18, base - 16), (17, base - 12), (13, base - 12)], TEAL_DIM, 0.3)
+    pen.save("drone_box_open" if opened else "drone_box")
+
+
+def drone_pad():
+    """Постамент оператора: стойка с наклонным экраном и двумя рычажками."""
+    pen = Pen(26, 36)
+    pen.shape([(5, 35), (21, 35), (18, 30), (8, 30)], HULL[0], 0.3)
+    pen.shape([(11, 31), (15, 31), (15, 16), (11, 16)], METAL[0], 0.3)
+    pen.shape([(2, 17), (24, 17), (22, 7), (4, 7)], HULL[1], 0.5)
+    pen.shape([(6, 14), (20, 14), (19, 9), (7, 9)], TEAL_DIM, 0.3)
+    pen.line([(8, 12), (13, 11), (18, 12)], TEAL, 1, 0.8)
+    for x in (6, 19):
+        pen.line([(x, 17), (x, 13)], METAL[1], 2, 0.2)
+        pen.draw.point((x, 12), fill=(*RED, 255))
+    pen.save("drone_pad")
+
+
 def cable():
     """Кабель на снегу от компьютера к антенне."""
     pen = Pen(96, 40)
@@ -318,6 +400,11 @@ def main():
     motor()
     work_lamp()
     cable()
+    for n in range(2):
+        drone(n)
+    drone_box(False)
+    drone_box(True)
+    drone_pad()
 
 
 if __name__ == "__main__":

@@ -1,7 +1,12 @@
 import arcade
-from src.dialogue import LINES, TALK_RANGE, Dialogue
+from src.animals import Wildlife
+from src.city import CITY_EDGE, SPAN, Town, open_depth
+from src.drone import DroneView
+from src.flight import NEEDED
+from src.dialogue import LINES, READY, TALK_RANGE, WARN, Dialogue
 from src.camps import MISSION, TECH, URK_PLACE, Camps
-from src.forest import Forest
+from src.crew import PAD, TO_WARN, Crew
+from src.forest import Forest, clear_depth
 from src.hub import Hub
 from src.idle import Fidget
 from src.lamps import make_lamps, positions
@@ -20,6 +25,11 @@ import json
 import os
 import time
 
+BOOST, BOOST_TIME = 1.8, 5.0
+LAUNCH_TIME = 1.4
+DRONE = ("drone", "scouted")  # стадии, когда пульт работает
+
+
 class GameView(WorldView):
     def __init__(self, window, player_position=None):
         super().__init__()
@@ -27,8 +37,6 @@ class GameView(WorldView):
         self.save_file = "saves/forest_save.json"
         self.last_save_time = 0
         self.save_interval = 20  # seconds
-        self.dialogue_active = False
-        self.dialogue_text = ""
         
         # Позиция игрока
         self.player_position = player_position or self.load_save() or {'x': settings.width // 2, 'y': settings.height // 2}
@@ -44,7 +52,7 @@ class GameView(WorldView):
         tile = arcade.load_texture('resources/pixel/snow.png')
         self.bg_list = arcade.SpriteList()
         step = tile.width * WORLD_SCALE
-        for i in range(-5, 5):
+        for i in range(-5, 11):
             for j in range(-5, 5):
                 snow = arcade.Sprite(tile, scale=WORLD_SCALE)
                 snow.center_x, snow.center_y = 639 + (i + 0.5) * step, 360 + (j + 0.5) * step
@@ -107,6 +115,12 @@ class GameView(WorldView):
         self.turners = {name: Turner(sprite, name, Fidget(sprite, name))
                         for name, sprite in (("urk", self.urk), ("sor", self.sor), ("ness", self.ness))}
 
+        self.crew = Crew({"ness": self.ness, "sor": self.sor, "urk": self.urk})
+        self.boost = 0.0  # сколько секунд ещё длится рывок
+        self.launching = 0.0
+        self.data_left = 0.0  # сколько ещё показывать «данные получены»
+        self.world3d = None  # мир для дрона строится при первом взлёте
+
         # Фонарики
         keep_clear = [(0, 0), (-240, 0), (240, 0), self.ness.position, self.sor.position, (settings.width // 2, settings.height // 2)]
         spots = positions((settings.width // 2, settings.height // 2), keep_clear)
@@ -115,20 +129,24 @@ class GameView(WorldView):
         # Знак у выхода в город и лес вокруг
         self.sign = arcade.Sprite('resources/pixel/sign.png', scale=WORLD_SCALE)
         self.sign.center_x, self.sign.center_y = 5190, 480
-        keep = [(0, 0, 500), (*self.ness.position, 300), (*self.sor.position, 300), (*self.urk.position, 300), (*TECH, 600), (*MISSION, 600),
+        keep = [(0, 0, 500), (0, 800, 520), (*self.ness.position, 300), (*self.sor.position, 300), (*self.urk.position, 300), (*TECH, 600), (*MISSION, 600),
                 (settings.width // 2, settings.height // 2, 300),
                 *((lamp.center_x, lamp.bottom, 220) for lamp in self.torch_list)]
-        self.forest = Forest(keep)
+        self.forest = Forest(keep, more=[SPAN],
+                             depth=lambda x, y: max(clear_depth(x, y), open_depth(x, y)))
+        self.town = Town()
 
         self.camps = Camps()
+        self.wildlife = Wildlife(self.forest, self.camps.free)
         self.minimap = Minimap(window.ctx, [("ship", (0, 0)), ("tech", TECH), ("mission", MISSION),
                                         ("signal", SIGNAL_PLACE)])
         self.clock = 0.0
         self.torch_lights = [Light(lamp.center_x, lamp.bottom, lamp.height * 0.85) for lamp in self.torch_list]
-        self.lighting.lights = [*self.torch_lights, *self.camps.lights]
+        self.lighting.lights = [*self.torch_lights, *self.camps.lights, *self.town.lights]
         # корабль, стойки и лагеря заслоняют луну и свет
-        self.lighting.casters = [self.spaceship, self.sign, *self.torch_list, *self.camps.props.values()]
-        self.lighting.solids = [self.spaceship, *self.camps.solids]
+        self.lighting.casters = [self.spaceship, self.sign, *self.torch_list, *self.camps.props.values(),
+                                 *self.town.casters]
+        self.lighting.solids = [self.spaceship, *self.camps.solids, *self.town.buildings]
 
         # коллизия для spaceship
         self.spaceship.width = spaceship_texture.width * WORLD_SCALE
@@ -151,40 +169,63 @@ class GameView(WorldView):
         canvas = self.window.pixels
         self.bg_list.draw(pixelated=True)
         self.camps.ground.draw(pixelated=True)
+        self.town.ground.draw(pixelated=True)
         (left, bottom), (width, height) = self._frame()
         right, top = left + width * WORLD_SCALE, bottom + height * WORLD_SCALE
         trees = self.forest.visible(left, bottom, right, top)
-        self.draw_night(self.ness, self.sor, self.urk, *(tree for tree in trees if tree.shadow))
+        animals = self.wildlife.seen()
+        self.draw_night(self.ness, self.sor, self.urk, *animals, *(t for t in self.crew.things(self.quest.stage) if t is not self.crew.drone or not self.crew.altitude), *([self.town.child] if self.town.child.visible else []), *(tree for tree in trees if tree.shadow))
         # всё стоящее по порядку от дальнего к ближнему; кто ниже героя, тот перед ним
-        things = [t for t in (self.spaceship, self.ness, self.sor, self.urk, self.sign, *self.torch_list,
-                              *self.camps.props.values())
-                  if left - 500 < t.center_x < right + 500 and bottom - 500 < t.center_y < top + 500]
-        things = sorted(trees + things, key=lambda t: -t.bottom)
+        things = [t for t in (self.spaceship, self.ness, self.sor, self.urk, self.sign, *animals, *self.torch_list,
+                              *self.camps.props.values(), *(p for p in self.town.props if p.visible),
+                              *self.crew.things(self.quest.stage))
+                  if left - 900 < t.center_x < right + 900 and bottom - 900 < t.center_y < top + 900]
+        base = lambda t: getattr(t, "ground", t.bottom)  # летящий дрон встаёт в очередь по земле под ним
+        things = sorted(trees + things, key=lambda t: -base(t))
         feet = self.alien.bottom
-        self.draw_figures(*(t for t in things if t.bottom >= feet))
+        self.draw_figures(*(t for t in things if base(t) >= feet))
         canvas.layer("front")
         hero = ((self.alien.center_x - left) / WORLD_SCALE, (self.alien.center_y - bottom) / WORLD_SCALE, 34.0)
-        self.draw_figures(*(t for t in things if t.bottom < feet), fade=(self.spaceship,), hole=hero)
+        self.draw_figures(*(t for t in things if base(t) < feet), fade=(self.spaceship, *self.town.buildings), hole=hero)
 
     def partner(self):
         """Кто из команды стоит рядом (или None)."""
-        distance, name = min((arcade.get_distance_between_sprites(self.alien, turner.sprite), name)
-                             for name, turner in self.turners.items())
+        distance, name = min(((arcade.get_distance_between_sprites(self.alien, turner.sprite), name)
+                              for name, turner in self.turners.items() if not self.crew.walking(name)),
+                             default=(math.inf, None))
         return name if distance < TALK_RANGE else None
 
     def interact(self):
         """E: вести разговор дальше, начать его или сесть за компьютер."""
         if self.dialogue.who:
+            who = self.dialogue.who
             self.dialogue.advance()
             if not self.dialogue.who:
-                self.after_talk("ness")
+                self.after_talk(who)
         elif who := self.partner():
-            lines = [("ness", line) for line in self.quest.talk()] if who == "ness" else LINES[who]
+            lines = self.ness_lines() if who == "ness" else self.crew_lines(who)
             self.dialogue.above = self.turners[who].sprite.center_y < self.alien.center_y - 40
             self.dialogue.open(who, lines)
+        elif self.quest.stage in DRONE and self.crew.near_pad(self.alien.position):
+            if not self.launching:
+                self.crew.flying, self.launching = True, LAUNCH_TIME
         elif self.quest.near(self.alien.position):
             self.hub.show()
             self.left_pressed = self.right_pressed = self.up_pressed = self.down_pressed = False
+
+    def crew_lines(self, who):
+        """Что скажут Сор и Урк: по стадии квеста."""
+        if self.quest.stage == "gather":
+            if who not in self.quest.warned:
+                self.quest.warn(who)
+                return WARN[who]
+            return [(who, "Иду-иду.")]
+        return READY[who] if self.quest.stage in DRONE else LINES[who]
+
+    def ness_lines(self):
+        report = [("hero", "Несс! Там **живые**. Они строят, жгут свет... и смеются.")] \
+            if self.quest.stage == "seen" else []
+        return report + [("ness", line) for line in self.quest.talk()]
 
     def after_talk(self, who):
         if who == "ness" and self.quest.stage == "scout":  # Несс отправил к сигналу
@@ -193,7 +234,7 @@ class GameView(WorldView):
 
     def update_talk(self, delta_time):
         """Отошёл — разговор окончен."""
-        if self.dialogue.who and self.partner() != self.dialogue.who:
+        if self.dialogue.who not in (None, "hero") and self.partner() != self.dialogue.who:
             self.after_talk(self.dialogue.who)
             self.dialogue.close()
         self.dialogue.update(delta_time)
@@ -206,19 +247,82 @@ class GameView(WorldView):
         if self.hub.open and not self.paused and button == arcade.MOUSE_BUTTON_LEFT:
             self.hub.mouse(x, y, pressed=True)
 
+    def deliver(self, photos):
+        """Дрон дома: снимки переписаны."""
+        self.story_phases["photos"] = photos
+        self.story_phases.pop("drone_air", None)
+        self.data_left = 4.0
+        if len(photos) >= NEEDED and self.quest.stage == "drone":
+            self.quest.scouted()
+        else:
+            self.save_game()
+
+    def update_drone(self, delta_time):
+        """Дрон летит домой по карте; данные получает тот, кто дождался его у пульта."""
+        self.data_left = max(0.0, self.data_left - delta_time)
+        air = self.story_phases.get("drone_air")
+        if not air:
+            return
+        if not air["landed"]:
+            if not self.crew.returning:  # после загрузки сохранения
+                self.crew.send_home(*air["at"])
+            air["landed"] = self.crew.fly_home(delta_time)
+            if not air["landed"]:
+                air["at"] = list(self.crew.returning)
+        if air["landed"] and self.crew.near_pad(self.alien.position):
+            self.deliver(air["photos"])
+
     def walkable(self, x, y):
-        return self.forest.free(x, y) and self.camps.free(x, y)
+        return (self.forest.free(x, y) and self.camps.free(x, y) and self.town.free(x, y)
+                and self.crew.free(x, y))
+
+    @property
+    def scanned(self):
+        """Мини-карта показывает только отсканированное: в Коле вместо неё «нет сигнала»."""
+        return self.quest.mapped and self.alien.center_x < CITY_EDGE
 
     def draw_hud(self, w, h):
-        if self.quest.mapped:
+        child = self.town.child
+        if self.town.laughing:  # смех: буквы всплывают над ребёнком
+            x = (child.center_x - self.alien.center_x) / WORLD_SCALE + w / 2
+            y = (child.top - self.alien.center_y) / WORLD_SCALE + h / 2 + 4 + int(self.town.time * 6) % 4
+            if 0 < x < w and 0 < y < h:
+                pixel_text("ха-ха!", x, y, TEXT).draw()
+        if self.quest.stage == "gather":
+            done = sum(name in self.quest.warned for name in TO_WARN)
+            text = f"Предупредить экипаж: {done}/{len(TO_WARN)}" if done < len(TO_WARN) else "Все идут к стенду"
+            pixel_panel(66, h - 13, 124, 15, PANEL, EDGE)
+            pixel_text(text, 66, h - 13, TEXT).draw()
+        air = self.story_phases.get("drone_air")
+        note = None
+        if air and air["landed"]:
+            note = "Дрон сел. Заберите данные у пульта"
+        elif air and self.crew.returning:
+            note = f"Дрон летит домой: {self.crew.home_distance() / 85:.0f} м · ждите у пульта"
+        elif self.data_left:
+            note = f"Данные получены: {len(self.story_phases.get('photos', []))}/{NEEDED}"
+        if note:
+            pixel_panel(w // 2, h - 13, 210, 15, PANEL, EDGE)
+            pixel_text(note, w // 2, h - 13, TEXT).draw()
+        if self.launching:
+            pixel_panel(w // 2, 24, 108, 15, PANEL, EDGE)
+            pixel_text("Дрон взлетает…", w // 2, 24, TEXT).draw()
+        if self.dialogue.who == "hero":
+            pixel_panel(w // 2, h - 12, 76, 13, PANEL, EDGE)
+            pixel_text("E — дальше", w // 2, h - 12, TEXT).draw()
+        if self.scanned:
             self.minimap.frame(w, h)
+        elif self.quest.mapped:
+            self.minimap.lost(w, h, self.clock)
         self.quest.draw(w, h, self.alien.position)
         prompt = None
-        if not (self.dialogue.who or self.hub.open or self.quest.notice):
+        if not (self.dialogue.who or self.hub.open or self.quest.notice or self.launching):
             prompt = "E — поговорить" if self.partner() else \
+                ("E — перехватить дрон" if self.crew.returning else "E — запустить дрон") \
+                if self.quest.stage in DRONE and self.crew.near_pad(self.alien.position) else \
                 "E — компьютер" if self.quest.near(self.alien.position) else None
         if prompt:
-            pixel_panel(w // 2, 24, 100, 15, PANEL, EDGE)
+            pixel_panel(w // 2, 24, 108, 15, PANEL, EDGE)
             pixel_text(prompt, w // 2, 24, TEXT).draw()
 
     def draw_overlay(self, canvas):
@@ -227,7 +331,7 @@ class GameView(WorldView):
         if self.hub.open:
             self.hub.draw()
             return
-        if self.quest.mapped:
+        if self.scanned:
             self.minimap.draw(canvas, self.alien.position, self.clock)
         self.dialogue.draw()
 
@@ -254,19 +358,41 @@ class GameView(WorldView):
         elif self.down_pressed and not self.up_pressed:
             self.alien.change_y = -settings.PLAYER_SPEED
 
+        if self.boost:  # перепугался: пять секунд ноги несут сами
+            self.boost = max(0.0, self.boost - delta_time)
+            self.alien.change_x *= BOOST
+            self.alien.change_y *= BOOST
+        if self.launching:  # дрон поднимается, и камера переходит на него
+            self.alien.change_x = self.alien.change_y = 0
+            self.launching = max(0.0, self.launching - delta_time)
+            if not self.launching:
+                self.save_game()
+                air = self.story_phases.pop("drone_air", None)
+                self.crew.returning = None
+                self.window.views["drone"] = DroneView(self.window, self, PAD,
+                                                       air if air and not air["landed"] else None)
+                self.window.switch_view("drone")
+                return
         self.quest.update(delta_time)
-        if self.hub.open or self.quest.busy:  # за компьютером герой стоит
+        self.update_drone(delta_time)
+        if self.hub.open or self.quest.busy or (self.town.visit.scripted and self.dialogue.who):  # герой стоит
             self.alien.change_x = self.alien.change_y = 0
 
         # Обновление позиций
         self.clock += delta_time
         self.camps.update(delta_time, self.alien.position)
-        self.lighting.lights = [*self.torch_lights, *self.camps.lights]
+        self.lighting.lights = [*self.torch_lights, *self.camps.lights, *self.town.lights,
+                                *self.crew.engine_lights()]
+        if self.crew.update(delta_time, self.quest.stage, self.quest.warned, self.dialogue.who):
+            self.quest.gathered()
         for name, turner in self.turners.items():  # собеседник смотрит на героя
-            turner.update(delta_time, self.alien.position if self.dialogue.who == name else None)
+            if self.crew.walking(name):
+                turner.step = 0
+            else:
+                turner.update(delta_time, self.alien.position if self.dialogue.who == name else None)
         start_x, start_y = self.alien.position
         self.alien_list.update()
-        self.alien.update_animation(delta_time)
+        self.alien.update_animation(delta_time * (BOOST if self.boost else 1))
         # лес и стволы: по осям порознь, чтобы вдоль кромки скользить, а не застревать
         feet = self.alien.bottom - self.alien.center_y + 4
         x, y = self.alien.position
@@ -278,29 +404,35 @@ class GameView(WorldView):
             else:
                 self.alien.position = start_x, start_y
         
-        # Проверка перехода в городскую локацию
-        if self.alien.center_x > 5230 and 110 <= self.alien.center_y <= 420:
-            self.window.switch_view("city")
+        lines = self.town.update(delta_time, (self.alien.center_x, self.alien.bottom),
+                                 bool(self.dialogue.who), self.quest.stage)
+        if lines:
+            self.dialogue.above = False
+            self.dialogue.open("hero", lines)
+        if self.town.visit.step == "done" and self.quest.stage in ("done", "scout"):
+            self.quest.saw_people()
+            self.boost = BOOST_TIME
+            self.show_arrow, self.arrow.alpha = False, 0
+        if self.show_arrow:
+            self.arrow.alpha = 0 if self.alien.center_x > CITY_EDGE - 600 else 255
 
         self.update_talk(delta_time)
+        self.wildlife.update(delta_time, (self.alien.center_x, self.alien.bottom))
 
         # коллизия с spaceship
         if arcade.check_for_collision_with_list(self.alien, self.buildings_list):
             self.alien.center_x -= self.alien.change_x
             self.alien.center_y -= self.alien.change_y
 
-        # коллизия с Ness
-        if arcade.check_for_collision(self.alien, self.ness):
-            self.alien.center_x -= self.alien.change_x
-            self.alien.center_y -= self.alien.change_y
-
-        if arcade.check_for_collision(self.alien, self.urk):
-            self.alien.center_x -= self.alien.change_x
-            self.alien.center_y -= self.alien.change_y
-
-        if arcade.check_for_collision(self.alien, self.sor):
-            self.alien.center_x -= self.alien.change_x
-            self.alien.center_y -= self.alien.change_y
+        # коллизия с командой: мешает только подходить ближе, чтобы идущий не запер героя
+        for mate in (self.ness, self.sor, self.urk):
+            if arcade.check_for_collision(self.alien, mate):
+                after = math.dist(self.alien.position, mate.position)
+                before = math.dist((self.alien.center_x - self.alien.change_x,
+                                    self.alien.center_y - self.alien.change_y), mate.position)
+                if after < before:
+                    self.alien.center_x -= self.alien.change_x
+                    self.alien.center_y -= self.alien.change_y
         self.window.snow.update(delta_time, self.alien.position, 1 / WORLD_SCALE)
 
         # обновляем позицию стрелки над головой пришельца

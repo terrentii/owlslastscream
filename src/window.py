@@ -114,9 +114,6 @@ class GameWindow(arcade.Window):
             elif name == "cutscene":
                 from src.cutscene import Cutscene
                 self.views[name] = Cutscene()
-            elif name == "city":
-                from src.windows.city_view import CityView
-                self.views[name] = CityView(self)
             else:
                 from src import screens
                 cls = {"intro": screens.IntroScreen, "loading": screens.LoadingScreen, "menu": screens.MainMenu,

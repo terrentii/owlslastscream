@@ -22,6 +22,7 @@ ROAD_HALF = 235          # средняя полуширина тропы
 EDGE = 5600              # до какого удаления от центра растёт лес
 TRUNK = 36               # радиус ствола одиночной ёлки
 CELL = 384               # клетка для быстрого поиска видимых ёлок
+SIDE, BELOW, ABOVE = 700, 900, 500  # запас прорисовки за краями экрана
 TREES = "resources/pixel/trees/spruce_{}_{}.png"
 
 
@@ -69,8 +70,13 @@ def clear_depth(x, y):
 
 
 class Forest:
-    def __init__(self, keep_clear):
-        """keep_clear: список (x, y, радиус), где одиночные ёлки не растут."""
+    def __init__(self, keep_clear, depth=clear_depth, more=(), alone=14):
+        """keep_clear: список (x, y, радиус), где одиночные ёлки не растут.
+
+        depth(x, y) — насколько точка на открытом месте; more — ещё прямоугольники (x0, y0, x1, y1),
+        где растёт лес сверх круга у поляны.
+        """
+        self.depth = depth
         rng = random.Random(21)
         textures = {}
         self.cells, self.alone = {}, []
@@ -88,27 +94,29 @@ class Forest:
             return tree
 
         # чаща: сетка со случайным сдвигом
-        row, y = 0, CENTER[1] - EDGE
-        while y < CENTER[1] + EDGE:
-            x = CENTER[0] - EDGE + (row % 2) * 70
-            while x < CENTER[0] + EDGE:
-                px, py = x + rng.uniform(-45, 45), y + rng.uniform(-30, 30)
-                x += 140
-                depth = clear_depth(px, py)
-                if depth > -40 or rng.random() < 0.06:
-                    continue
-                if clear_depth(px, py + 260) > 0:  # южная кромка: низкие, чтобы не прятать проход
-                    height = rng.choice((44, 54, 54, 80))
-                else:
-                    height = rng.choice((80, 100, 100, 116, 132))
-                plant(px, py, height, depth > -170 and rng.random() < 0.35)  # тени только у крайних
-            y += 108
-            row += 1
+        spans = [(CENTER[0] - EDGE, CENTER[1] - EDGE, CENTER[0] + EDGE, CENTER[1] + EDGE), *more]
+        for x0, y0, x1, y1 in spans:
+            row, y = 0, y0
+            while y < y1:
+                x = x0 + (row % 2) * 70
+                while x < x1:
+                    px, py = x + rng.uniform(-45, 45), y + rng.uniform(-30, 30)
+                    x += 140
+                    here = depth(px, py)
+                    if here > -40 or rng.random() < 0.06:
+                        continue
+                    if depth(px, py + 260) > 0:  # южная кромка: низкие, чтобы не прятать проход
+                        height = rng.choice((44, 54, 54, 80))
+                    else:
+                        height = rng.choice((80, 100, 100, 116, 132))
+                    plant(px, py, height, here > -170 and rng.random() < 0.35)  # тени только у крайних
+                y += 108
+                row += 1
 
         # одиночные ёлки на поляне: их можно обойти кругом
         taken = list(keep_clear)
         for _ in range(600):
-            if len(self.alone) >= 14:
+            if len(self.alone) >= alone:
                 break
             angle, r = rng.uniform(0, math.tau), rng.uniform(550, CLEARING - 200)
             x, y = CENTER[0] + r * math.cos(angle), CENTER[1] + r * math.sin(angle)
@@ -118,15 +126,16 @@ class Forest:
 
     def free(self, x, y):
         """Можно ли стоять ногами в точке."""
-        if clear_depth(x, y) < 0:
+        if self.depth(x, y) < 0:
             return False
         return all(math.hypot(x - t.center_x, (y - t.base) * 1.5) > TRUNK for t in self.alone)
 
     def visible(self, left, bottom, right, top):
         """Ёлки, чьи картинки могут попасть в прямоугольник мира."""
         found = []
-        for cx in range(int((left - 180) // CELL), int((right + 180) // CELL) + 1):
-            for cy in range(int((bottom - 420) // CELL), int(top // CELL) + 1):
+        # запас с лихвой: ёлка не должна пропадать, пока виден хоть её краешек или тень
+        for cx in range(int((left - SIDE) // CELL), int((right + SIDE) // CELL) + 1):
+            for cy in range(int((bottom - BELOW) // CELL), int((top + ABOVE) // CELL) + 1):
                 found += [t for t in self.cells.get((cx, cy), ())
-                          if left - 180 < t.center_x < right + 180 and bottom - 420 < t.base < top + 30]
+                          if left - SIDE < t.center_x < right + SIDE and bottom - BELOW < t.base < top + ABOVE]
         return found

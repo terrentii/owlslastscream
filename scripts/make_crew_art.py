@@ -2,6 +2,7 @@
 
 Запуск из корня проекта: .venv/bin/python -m scripts.make_crew_art
 """
+import math
 import os
 
 from PIL import Image, ImageDraw
@@ -506,6 +507,134 @@ def turn_frames(name):
     return {"q_right": quarter, "q_left": quarter_left, "right": side, "left": mirror(near, axis), "back": back}
 
 
+WALK_FRAMES = 8
+SUIT, SUIT_SHADE, BOOT = (223, 227, 255), (168, 174, 204), (17, 17, 17)
+# кто: (шея: сколько строк профиля оставить сверху, плечо, бедро, длины руки и ноги,
+#       толщина руки и ноги, кисть (ширина, высота), цвет кожи)
+WALKERS = {
+    "sor": (20, 23, 33, 11, 13, 3, 3, (5, 6), (20, 107, 0)),
+    "ness": (20, 22, 29, 8, 8, 3, 3, (3, 3), (87, 156, 63)),
+}
+
+
+def bone(image, points, width, color):
+    """Конечность с контуром: ломаная со скруглёнными суставами."""
+    for radius, fill in ((width / 2 + 1, INK), (width / 2, (*color, 255))):
+        d = ImageDraw.Draw(image)
+        for (x0, y0), (x1, y1) in zip(points, points[1:]):
+            steps = int(max(abs(x1 - x0), abs(y1 - y0))) * 2 + 1
+            for n in range(steps + 1):
+                x, y = x0 + (x1 - x0) * n / steps, y0 + (y1 - y0) * n / steps
+                d.ellipse([x - radius + 0.5, y - radius + 0.5, x + radius - 0.5, y + radius - 0.5], fill=fill)
+
+
+def joint(start, angle, length):
+    return start[0] + math.sin(angle) * length, start[1] + math.cos(angle) * length
+
+
+def leg_shape(image, hip, t, length, width, shade):
+    swing = 0.5 * math.sin(t)
+    bend = 0.9 * max(0.0, math.cos(t))      # колено сгибается, пока нога несётся вперёд
+    knee = joint(hip, swing, length / 2)
+    foot = joint(knee, swing - bend, length / 2)
+    bone(image, [hip, knee, foot], width, SUIT_SHADE if shade else SUIT)
+    bone(image, [foot, (foot[0] + 2.5, foot[1])], 2, BOOT)
+
+
+def arm_shape(image, shoulder, t, length, width, hand, skin, shade):
+    swing = -1.0 * math.sin(t)              # рука идёт навстречу своей ноге
+    elbow = joint(shoulder, swing * 0.8, length / 2)
+    wrist = joint(elbow, swing + 0.35, length / 2)
+    bone(image, [shoulder, elbow, wrist], width, SUIT_SHADE if shade else SUIT)
+    w, h = hand
+    d = ImageDraw.Draw(image)
+    box = [round(wrist[0] - w / 2), round(wrist[1]), round(wrist[0] + w / 2), round(wrist[1]) + h - 1]
+    d.rounded_rectangle(box, radius=2, fill=(*skin, 255), outline=INK)
+    if h > 4:                               # три пальца Сора
+        for x in (box[0] + 2, box[0] + 4):
+            d.line([(x, box[1] + 3), (x, box[3])], fill=INK)
+
+
+def walk_side(name, n):
+    """Один кадр шага вправо: голова из профиля, туловище, руки и ноги в движении."""
+    neck, shoulder_y, hip_y, arm, leg, arm_w, leg_w, hand, skin = WALKERS[name]
+    source, _, window, axis, *_ = TURNS[name]
+    front = load(source)
+    side = side_of_crew(name, front, axis)
+    size = side.size
+    t = n / WALK_FRAMES * math.tau
+    bob = 1 if n % (WALK_FRAMES // 2) == WALK_FRAMES // 4 else 0   # на проходе тело приподнято
+    frame = Image.new("RGBA", size)
+    hip = (axis - 0.5, hip_y - bob)
+    reach = size[1] - 1 - 1.5 - hip[1]                              # до снега
+    shoulder = (axis - 0.5, shoulder_y - bob)
+
+    arm_shape(frame, shoulder, t + math.pi, arm, arm_w, hand, skin, True)    # дальняя рука
+    leg_shape(frame, hip, t + math.pi, reach, leg_w, True)
+    leg_shape(frame, hip, t, reach, leg_w, False)
+    d = ImageDraw.Draw(frame)
+    top = neck - 1 - bob
+    d.polygon([(axis - 2, top), (axis + 2, top), (axis + 4, shoulder_y + 2 - bob), (axis + 3, hip_y + 1 - bob),
+               (axis - 3, hip_y + 1 - bob), (axis - 4, shoulder_y + 1 - bob)], fill=(*SUIT, 255), outline=INK)
+    d.line([(axis - 3, shoulder_y + 2 - bob), (axis - 2, hip_y - 1 - bob)], fill=(*SUIT_SHADE, 255))
+    d.line([(axis - 3, hip_y - bob), (axis + 2, hip_y - bob)], fill=(*BOOT, 255), width=2)
+    head = side.crop((0, 0, size[0], neck))
+    frame.alpha_composite(head, (0, 0) if not bob else (0, 0), (0, bob))
+    arm_shape(frame, shoulder, t, arm, arm_w, hand, skin, False)             # ближняя рука
+    return frame
+
+
+def urk_walk(n, way):
+    """Бег Урка как есть, но голова с крупным глазом из его профиля."""
+    frame = load(f"alien_urk/small/suit_{'run' if way == 'right' else 'left'}{n}.png")
+    left, top, right, _ = frame.getbbox()
+    rows = 17
+    head_rows = frame.crop((0, top, frame.width, top + rows))
+    box = head_rows.getbbox()
+    middle = (box[0] + box[2]) / 2
+    head = paint(URK_SIDE, URK_COLORS).crop((0, 0, 16, rows))
+    head = head.crop(head.getbbox())
+    if way == "left":
+        head = head.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    out = frame.copy()
+    out.paste((0, 0, 0, 0), (0, 0, out.width, top + rows))
+    out.alpha_composite(head, (round(middle - head.width / 2), top))
+    return out
+
+
+def hero_turns():
+    """Герой для вида с дрона: бока — из его кадров бега, спина — стойка без глаз."""
+    front = load(ALIEN_IDLE_RIGHT_PATH.removeprefix(PERSONS))
+    back = front.copy()
+    px = back.load()
+    top = back.getbbox()[1]
+    skin = max((px[x, y] for y in range(top, top + 17) for x in range(back.width)
+                if px[x, y][3] and px[x, y][1] > px[x, y][0] + 15), key=lambda c: c[1])
+    for y in range(top + 2, top + 16):
+        for x in range(2, back.width - 2):
+            if px[x, y][3] and sum(px[x, y][:3]) < 40 and px[x - 2, y][3] and px[x + 2, y][3]:
+                px[x, y] = skin
+    back.transpose(Image.Transpose.FLIP_LEFT_RIGHT).save(f"{PERSONS}turn/hero_back.png")
+    load("alien_in_spacesuit/light/run1.png").save(f"{PERSONS}turn/hero_right.png")
+    load("alien_in_spacesuit/light/left1.png").save(f"{PERSONS}turn/hero_left.png")
+
+
+def walks():
+    os.makedirs(PERSONS + "walk", exist_ok=True)
+    for name in WALKERS:
+        lamp, axis = TURNS[name][1], TURNS[name][3]
+        spot = find_lamp(load(TURNS[name][0]), lamp)
+        for n in range(WALK_FRAMES):
+            right = walk_side(name, n)
+            right.save(f"{PERSONS}walk/{name}_right{n}.png")
+            near = right.copy()
+            near.putpixel((round(axis), WALKERS[name][1] + 1), (*lamp, 255))
+            mirror(near, axis).save(f"{PERSONS}walk/{name}_left{n}.png")
+    for way in ("right", "left"):
+        for n in range(1, 19):
+            urk_walk(n, way).save(f"{PERSONS}walk/urk_{way}{n - 1}.png")
+
+
 def turns():
     os.makedirs(PERSONS + "turn", exist_ok=True)
     os.makedirs(PERSONS + "portraits", exist_ok=True)
@@ -552,3 +681,5 @@ if __name__ == "__main__":
     urk()
     idle()
     turns()
+    walks()
+    hero_turns()

@@ -98,3 +98,226 @@ from src.window import RUSSIAN_KEYS
 
 assert [RUSSIAN_KEYS[user_key(code)] for code in (26, 25, 38)] == [arcade.key.E, arcade.key.W, arcade.key.A]
 print("OK keys")
+
+# белки: три, то видны, то прячутся в ёлках, сквозь корабль и ящики не бегают
+from src.animals import SHIP, Wildlife
+from src.camps import Camps
+from src.forest import Forest
+
+camps = Camps()
+wild = Wildlife(Forest([(0, 0, 500)]), camps.free, seed=1)
+assert [a.kind for a in wild.all] == ["squirrel"] * 3
+seen, gone = set(), set()
+for _ in range(6000):
+    wild.update(1 / 30, (640, 360))
+    for a in wild.all:
+        (gone if a.gone else seen).add(a)
+        if not a.gone and a.state == "run" and not a.scared:
+            assert abs(a.feet[0]) >= SHIP[0] - 20 or abs(a.feet[1]) >= SHIP[1] - 20
+assert len(seen) == len(gone) == 3
+print("OK animals")
+
+# Кола в общем мире: по тропе и дороге можно дойти пешком, сцена идёт по порядку
+from src.city import BUILDINGS, CHILD, LAMPS, ROAD_Y, OFFSET, FirstVisit, open_depth
+from src.forest import clear_depth
+
+assert all(open_depth(x, y) > 0 for _, x, y in BUILDINGS)
+road = ROAD_Y + OFFSET[1]
+assert all(max(clear_depth(x, road), open_depth(x, road)) > 60 for x in range(4800, int(CHILD[0]), 60))
+visit = FirstVisit()
+far = (0, 0)
+assert visit.update(far, False) is None and not visit.scripted
+assert visit.update((LAMPS[0][0] - 100, LAMPS[0][1] + 150), False) and visit.scripted
+visit.update(far, True)
+assert visit.step == "lamp"
+visit.update(far, False)
+assert visit.step == "walk2" and visit.update((CHILD[0] - 250, CHILD[1]), False)
+visit.update(far, False)
+assert visit.step == "done" and not visit.scripted
+quest.view.story_phases["map"] = "seen"
+assert "дрон" in " ".join(quest.talk()) and quest.stage == "gather" and quest.mapped
+print("OK city")
+
+# реплика про свет звучит и после сброса квеста, и без второго разговора с Нессом
+from src.city import Town
+
+town = Town()
+for stage in ("done", "seen", None, "scout"):
+    town.visit.step = "walk" if stage == "done" else "done"
+    town.update(0.1, (0, 0), False, stage)
+    if stage in ("done", "scout"):
+        assert town.update(0.1, LAMPS[0], False, stage) or town.visit.step == "done"
+assert town.update(0.1, (0, 0), False, None) is None and town.visit.step == "walk"
+assert "Свет" in town.update(0.1, LAMPS[0], False, "scout")[0][1]
+print("OK replay")
+
+# сбор: Несс идёт сразу, остальные после предупреждения, в конце дрон достан и взлетает
+from src.crew import ALTITUDE, PAD, Crew
+
+mates = {name: arcade.Sprite(path, scale=3) for name, path in (
+    ("ness", "resources/persons/alien_ness/ness_small.png"), ("sor", "resources/persons/alien_sor/sor_light.png"),
+    ("urk", "resources/persons/alien_urk/small/suit_idle0.png"))}
+mates["ness"].position, mates["sor"].position, mates["urk"].position = (740, 240), (490, 750), (1640, -260)
+crew = Crew(mates)
+for _ in range(600):
+    assert not crew.update(1 / 30, "gather", [], None)
+assert crew.walkers["ness"].arrived and crew.drone_out and not crew.walkers["sor"].sent
+assert any(crew.update(1 / 30, "gather", ["sor", "urk"], None) for _ in range(600))
+assert crew.near_pad(PAD)
+crew.toggle()
+for _ in range(200):
+    crew.update(1 / 30, "drone", ["sor", "urk"], None)
+assert crew.altitude == ALTITUDE and len(crew.engine_lights()) == 3
+crew.update(1 / 30, None, [], None)
+assert not crew.walkers["ness"].sent and tuple(mates["sor"].position) == (490, 750)
+print("OK crew")
+
+# площадка и сугробы не перегородили дорогу и не легли на крыльца
+from src.city import BUILDINGS, ROAD_Y, OFFSET, Town
+
+town = Town()
+assert all(town.free(x, ROAD_Y + OFFSET[1] - 60) for x in range(6800, 11500, 40))
+assert all(town.free(x + (-80 if name.startswith(("house", "shop", "grocery")) else 0), y - 40)
+           for name, x, y in BUILDINGS)
+print("OK yard")
+
+# за здание не зайти насквозь: фундамент на всю ширину и глубину
+from src.city import footprint, inside
+
+for (name, x, y), sprite in zip(BUILDINGS, town.buildings):
+    plan = footprint(name, sprite.left, sprite.bottom)
+    assert not town.free((plan[0] + plan[2]) / 2, y + plan[4] - 20)
+    assert town.free((plan[0] + plan[2]) / 2, y + plan[4] + 20) or "block" in name or any(
+        inside(other, (plan[0] + plan[2]) / 2, y + plan[4] + 20, 20) for other in town.plans)
+    assert abs((plan[2] - plan[0]) - sprite.width) < 80
+print("OK footprint")
+
+import math
+
+# полёт: высота, пять объектов инфраструктуры, не то — не засчитывается, столкновение, помехи
+from src.flight import CLIMB_GOAL, NEEDED, Flight
+
+
+def aim(flight, place):
+    x, y, z = place
+    flight.x, flight.y, flight.z, flight.yaw = x, y - 2500, 3600, math.pi / 2
+    flight.pitch = math.atan2(z - 3600, 2500)
+
+
+flight = Flight((-120, 800))
+assert flight.shoot() is None and not flight.climbed
+flight.update(10, up=1)  # высота копится и за большой шаг
+assert flight.climbed and flight.z >= CLIMB_GOAL
+aim(flight, flight.targets["house"][0])
+assert flight.shoot()[0] == "no" and not flight.photos
+for kind in ("road", "lamp", "school", "shop", "grocery"):
+    aim(flight, flight.targets[kind][7 if kind == "road" else 0])
+    assert flight.shoot() == ("ok", kind), (kind, flight.aimed())
+    assert flight.shoot() == ("same", kind)
+assert flight.done and len(flight.photos) == NEEDED
+name, x0, x1, y0, y1, height, roof = flight.buildings[0]
+flight.x, flight.y, flight.z = (x0 + x1) / 2, y0 - 200, height / 2
+flight.yaw = 1.5707963
+for _ in range(20):
+    flight.update(0.05, ahead=1)
+assert flight.crashed
+assert Flight((0, 0)).jamming() == 0
+print("OK flight")
+
+# связь: над всем городом есть, назад и вбок пропадает быстро, и дрон сам возвращается
+link = Flight((-120, 800))
+for places in link.targets.values():
+    for x, y, _ in places:
+        link.x, link.y = x, y
+        assert link.signal() == 1, (x, y)
+for x, y in ((-3600, 1068), (-20, 4700), (-20, -2600)):
+    link.x, link.y = x, y
+    assert link.signal() == 0
+link.x, link.y = -3600, 1068
+for _ in range(200):
+    link.update(0.05, ahead=1)
+assert link.signal() > 0
+print("OK signal")
+
+# обучение идёт по шагам, ниже сорока метров не снимают
+lesson = Flight((-120, 800))
+assert lesson.step == "look"
+lesson.turn(400, 200)
+assert lesson.step == "climb"
+lesson.update(10, up=1)
+assert lesson.step == "zoom"
+lesson.magnify(1)
+assert lesson.step == "photo"
+lesson.update(10, up=-1)
+assert lesson.low and lesson.shoot() is None
+print("OK lesson")
+
+# объёмный корабль со всеми сторонами
+from src import voxels
+
+hull, _ = voxels.ship()
+assert len(voxels.mesh(hull, 6)) > 3000
+print("OK voxels")
+
+# пришельцы в виде с дрона — спрайты: камера видит их с нужной стороны
+from src.world3d import alien_views, view_of
+
+assert [view_of(eye, (0, 0)) for eye in ((0, -100), (100, 0), (0, 100), (-100, 0), (70, -70))] == \
+    ["front", "left", "back", "right", "q_left"]
+assert all(len(alien_views(name)) == 6 for name in ("sor", "ness", "urk", "hero"))
+print("OK views")
+
+# под прицелом именно то, на что навёл: и мелкое рядом с крупным
+probe = Flight((-120, 800))
+for kind, places in probe.targets.items():
+    hits = 0
+    for place in places:
+        aim(probe, place)
+        hits += probe.aimed() == kind
+    assert hits >= len(places) * 0.7, (kind, hits, len(places))
+print("OK aim")
+
+# дрон: вручную садится у пульта; брошенный летит домой по карте сам
+manual = Flight((-120, 690))
+assert manual.at_home and not manual.landed
+manual.update(10, up=1)
+for _ in range(100):
+    manual.update(0.05, ahead=1)
+assert manual.away and not manual.at_home
+manual.x, manual.y, manual.z = -120, 700, 150.0
+assert manual.landed
+
+from src.crew import LANDING
+
+crew.send_home(9000, 1500, 1800)
+steps = 0
+while not crew.fly_home(0.05):
+    steps += 1
+    assert steps < 2000
+assert crew.returning is None and crew.altitude == 0 and 300 < steps
+crew.update(0.05, "drone", ["sor", "urk"], None)
+assert abs(crew.drone.center_x - LANDING[0]) < 1
+print("OK return")
+
+# колесо мыши приближает и отдаляет
+from src.drone import DroneView
+
+view = type("View", (), {"flight": Flight((0, 0))})()
+DroneView.on_mouse_scroll(view, 0, 0, 0, 1)
+assert view.flight.zoom == 1
+DroneView.on_mouse_scroll(view, 0, 0, 0, -1)
+assert view.flight.zoom == 0
+print("OK wheel")
+
+# низко у города Несс кричит всё сильнее; вдали и наверху молчит
+from src.city import OX, OY
+
+spy = Flight((-120, 800))
+spy.x, spy.y, spy.z = OX, OY, 1500.0
+heard = [spy.alarm(1.0) for _ in range(12)]
+assert heard[0] == 1 and heard == sorted(heard) and heard[-1] == 4
+spy.z = 3000.0
+assert spy.alarm(1.0) == 0
+spy.x, spy.y, spy.z = 0, 1000, 500.0
+assert spy.alarm(1.0) == 0
+print("OK alarm")

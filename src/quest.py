@@ -2,7 +2,9 @@
 а при настройке ловится странный сигнал на востоке.
 
 Стадия лежит в story_phases["map"]: нет → "asked" (Несс попросил) → "done" (настроено) →
-"scout" (Несс отправил проверить сигнал).
+"scout" (Несс отправил проверить сигнал) → "seen" (увидел в Коле живых) → "gather" (рассказал Нессу, тот
+зовёт всех запускать дрон) → "drone" (команда собралась, дрон достан)
+→ "scouted" (дрон принёс пять снимков).
 """
 import math
 
@@ -21,6 +23,11 @@ NESS = {
     "done": ["Видел? На **востоке**, за лесом, ровный **сигнал**. Помехи так не выглядят: сам собой он не появится.",
              "Надо бы проверить. Сгоняй туда, а я пока начну прикидывать, как чинить **корабль**."],
     "scout": ["**Сигнал** всё там же, на востоке. Глянь, что это, а я пока посижу над **кораблём**."],
+    "seen": ["Погоди, погоди. **Живые**? Здесь, на **Прародине**?",
+             "Так. Созови ребят, надо запускать **дрон**. Своими ногами туда пока не суёмся."],
+    "gather": ["Зови **Сора** и **Урка**. А я пошёл за дроном, он у стенда."],
+    "drone": ["Вот он, красавец. Вставай за **пульт** и запускай."],
+    "scouted": ["Снимки огонь. Теперь мы знаем, где у них что. Дай переварить, и подумаем про **маскировку**."],
 }
 STEPS = ("Опрашиваем датчики…", "Считываем рельеф…", "Строим сетку…")
 SIGNAL_STEP = "Неизвестный сигнал…"
@@ -35,11 +42,12 @@ class MapQuest:
 
     @property
     def stage(self):
-        return self.view.story_phases.get("map")
+        stage = self.view.story_phases.get("map")
+        return "gather" if stage == "told" else stage  # "told" — из старых сохранений
 
     @property
     def mapped(self):
-        return self.stage in ("done", "scout")
+        return self.stage in ("done", "scout", "seen", "gather", "drone", "scouted")
 
     @property
     def busy(self):
@@ -48,9 +56,29 @@ class MapQuest:
     def talk(self):
         """Реплики Несса; первый разговор выдаёт задание."""
         lines = NESS[self.stage]
-        if self.stage in (None, "done"):
-            self._set("asked" if self.stage is None else "scout")
+        if self.stage in (None, "done", "seen"):
+            self._set({None: "asked", "done": "scout", "seen": "gather"}[self.stage])
         return lines
+
+    def saw_people(self):
+        self._set("seen")
+
+    @property
+    def warned(self):
+        return self.view.story_phases.get("warned", [])
+
+    def warn(self, name):
+        """Предупредили члена экипажа."""
+        if name not in self.warned:
+            self.view.story_phases["warned"] = [*self.warned, name]
+            self.view.save_game()
+
+    def gathered(self):
+        self._set("drone")
+
+    def scouted(self):
+        """Дрон принёс все снимки."""
+        self._set("scouted")
 
     def near(self, hero):
         """Можно ли сесть за компьютер."""

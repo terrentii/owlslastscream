@@ -5,7 +5,7 @@ import arcade
 from PIL import Image
 
 from src.forest import CENTER, EDGE, clear_depth
-from src.ui import EDGE as BORDER, PANEL, pixel_panel
+from src.ui import ACCENT, EDGE as BORDER, PANEL, pixel_panel, pixel_text
 
 SCALE = 80                 # мировых единиц в одном пикселе карты
 WIDTH, HEIGHT = 60, 44     # окошко карты в пикселях холста
@@ -61,6 +61,17 @@ class Minimap:
         """Рамка: рисуется на холсте вместе с остальным интерфейсом."""
         left, bottom = self.corner(width, height)
         pixel_panel(left + WIDTH // 2, bottom + HEIGHT // 2, WIDTH + 4, HEIGHT + 4, PANEL, BORDER, cut=4)
+
+    def lost(self, width, height, clock):
+        """Местность не отсканирована: рамка на месте, а вместо карты помехи и надпись."""
+        self.frame(width, height)
+        left, bottom = self.corner(width, height)
+        rng = random.Random(int(clock * 8))
+        for _ in range(70):
+            arcade.draw_lbwh_rectangle_filled(left + rng.randrange(WIDTH), bottom + rng.randrange(HEIGHT), 1, 1,
+                                              (86, 132, 150, rng.randint(50, 150)))
+        for line, text in enumerate(("нет", "сигнала")):
+            pixel_text(text, left + WIDTH // 2, bottom + HEIGHT // 2 + 5 - line * 10, ACCENT).draw()
 
     def draw(self, canvas, hero, clock):
         """Сама карта: прямо в окно, чтобы ползла по точкам экрана, а не прыгала крупными пикселями."""

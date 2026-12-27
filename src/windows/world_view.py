@@ -1,11 +1,11 @@
-"""Общая обвязка игровых локаций: пиксельный холст, снег, диалог и пауза."""
+"""Общая обвязка игровых локаций: пиксельный холст, снег и пауза."""
 import math
 
 import arcade
 
 from src.light import Lighting
 from src.pixel import WORLD_SCALE, big_text, draw_texture
-from src.ui import EDGE, PANEL, TEXT, pixel_panel, pixel_text
+from src.ui import TEXT, pixel_text
 
 
 class WorldView(arcade.View):
@@ -75,8 +75,6 @@ class WorldView(arcade.View):
             self.window.snow.draw()
             if not self.paused:
                 self.draw_hud(*canvas.size)
-            if self.dialogue_active:
-                self.draw_dialogue(*canvas.size)
             if self.paused:
                 self.draw_pause(*canvas.size)
             self.window.draw_fps()
@@ -87,14 +85,6 @@ class WorldView(arcade.View):
 
     def draw_overlay(self, canvas):
         """После холста, прямо в окно: то, что должно двигаться плавно."""
-
-    def draw_dialogue(self, w, h):
-        width = min(w - 8, 300)
-        left = w // 2 - width // 2
-        pixel_panel(w // 2, 29, width, 52, PANEL, EDGE, cut=4)
-        draw_texture(self.speaker_texture, left + 19, 29)
-        pixel_text(self.dialogue_text, left + 38, 29, TEXT, anchor_x="left",
-                   multiline=True, width=width - 44).draw()
 
     def draw_pause(self, w, h):
         arcade.draw_lbwh_rectangle_filled(0, 0, w, h, (0, 0, 0, 150))

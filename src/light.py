@@ -66,7 +66,7 @@ class DoorLight:
 
 
 MAX_LIGHTS, MAX_CASTERS = 24, 40
-ATLAS = 1024
+ATLAS = 2048
 SQUASH = 1.35  # круг света на земле сплюснут: смотрим сверху под углом
 
 
