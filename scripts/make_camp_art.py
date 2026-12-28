@@ -327,7 +327,7 @@ def work_lamp():
     pen.save("work_lamp")
 
 
-def drone(n):
+def drone(n, view=""):
     """Дрон: летающий диск — это двигатель, а сверху выпирает промышленная камера."""
     pen = Pen(30, 23)
     pen.img = Image.new("RGBA", (23, 18))
@@ -344,7 +344,7 @@ def drone(n):
     pen.draw.rectangle([25, 6, 25, 9], fill=(*TEAL, 255))
     pen.draw.point((11, 7), fill=(*RED, 255))
     pen.line([(8, 7), (5, 9), (6, 13)], INK, 1, 0.6)        # кабель
-    pen.save(f"drone{n}")
+    pen.save(f"drone{view}{n}")  # камера пока одна на все стороны; влево игра зеркалит
 
 
 def drone_box(opened):
@@ -401,7 +401,8 @@ def main():
     work_lamp()
     cable()
     for n in range(2):
-        drone(n)
+        for view in ("", "_right", "_back"):
+            drone(n, view)
     drone_box(False)
     drone_box(True)
     drone_pad()

@@ -7,12 +7,11 @@
 import math
 
 import arcade
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from src import station
 from src.camps import URK_PLACE
 from src.city import OX, OY
-from src.crew import walk_textures
 from src.pixel import WORLD_SCALE
 from src.ui import ACCENT, EDGE, PANEL, TEXT, pixel_panel, pixel_text
 
@@ -20,7 +19,8 @@ STAGES = ("fragment", "bike", "found", "sneak", "lookout", "enter", "charge", "r
 HOLDS = ("sneak", "lookout", "enter", "charge", "return")    # Урк занят делом
 SPEED, CYCLE = 170, 240
 WAIT = 600                  # отстали сильнее — Урк ждёт
-LIFT_TIME, CABLE_TIME, CHARGE_TIME, WIDEN_TIME = 1.2, 1.5, 45.0, 4.0
+LIFT_TIME, CABLE_TIME, CHARGE_TIME, WIDEN_TIME = 1.2, 1.5, 90.0, 4.0
+HOOD_TIME, REVEAL_TIME = 0.6, 5.0       # капюшон Урка и обзор станции
 RED = (240, 120, 110, 255)
 
 
@@ -36,6 +36,7 @@ LOOKOUT = ROUTE[-1]
 SPOT = 13880, 560                                    # где заряжают
 BATTERY_AT = SPOT[0] - 90, SPOT[1] - 10
 SOCKET = 13850, 650                                  # откуда Урк тянет провода
+LEAN = 13806, 636                                    # плечом к радиаторам большого трансформатора
 HOLE_OUT = station.HOLE[0], station.HOLE[1] - 90
 HOLE_IN = station.HOLE[0], station.HOLE[1] + 100
 WICKET_OUT = station.WICKET[0] - 80, station.WICKET[1]
@@ -61,11 +62,11 @@ GO_LINES = [
 LOOKOUT_LINES = [
     ("urk", "Стоп. Дальше вслепую нельзя. Запускай **дрон**, пусть приглядит за сторожем."),
     ("urk", "Открой карту (**M**) и поставь его прямо над **сторожкой**."),
+    ("urk", "Только сначала включи **маскировку** (**C**). Увидит дрон — проснётся."),
 ]
 ENTER_LINES = [
     ("urk", "Вот он. Спит. Пусть спит и дальше."),
-    ("urk", "Есть **калитка** у сторожки: открывать тихо, по чуть-чуть (держи **E** и отпускай)."),
-    ("urk", "Или обойди: с юга в сетке **дыра**, зверьки прогрызли. Я её расширю."),
+    ("urk", "Всё разглядел? Теперь внутрь. Тихо."),
 ]
 CHARGE_LINES = [
     ("urk", "Сейчас зарядим. Стой рядом и ничего не трогай."),
@@ -77,14 +78,15 @@ DONE_LINES = [("urk", "Полный. Цепляю обратно. Уходим �
 REWARD_LINES = [
     ("urk", "Дотащили. Теперь **мотоцикл** полетит."),
     ("urk", "И держи: пока заряжал, перебрал банку для **дрона**. Заряда хватит в полтора раза дольше."),
+    ("urk", "**Осколок** ждать не будет. Я готовлю мотоцикл, а ты посчитай **маршрут** по данным Сора."),
     ("hero", "Все доработки теперь видно на **компьютере**, в разделе **модификаций**."),
 ]
 TOPICS = [
     ("О подготовке", [
         ("hero", "Где ты научился ходить так, что тебя не слышно?"),
-        ("urk", "Охрана дальних экспедиций. Три года учили одному: пришёл, сделал, тебя не было."),
-        ("urk", "Стрелять тоже учили. Но если дошло до стрельбы, значит, ты уже всё провалил."),
-        ("urk", "Один раз провалил. С тех пор проверяю всё по два раза. И тебя тоже.")]),
+        ("urk", "В охране дальних экспедиций. Учат в основном ждать и слушать."),
+        ("urk", "Смотреть, куда ступаешь. Считать своих. Не пугать то, чего не знаешь."),
+        ("urk", "Однажды заторопился и спугнул стаю. Гнёзда бросили. С тех пор хожу медленнее.")]),
     ("О живой Прародине", [
         ("hero", "Что думаешь о том, что здесь живут?"),
         ("urk", "Нам говорили: пустой мир, лёд и камни. Выходит, говорили плохо."),
@@ -92,9 +94,9 @@ TOPICS = [
         ("urk", "Значит так: никого не трогаем, ничего заметного не берём. Немного тока они переживут.")]),
     ("Об их технике", [
         ("hero", "Откуда у них наши провода?"),
-        ("urk", "Не наши. Старые. Кто-то был здесь задолго до нас и кое-что оставил."),
-        ("urk", "Они это разобрали и переделали по-своему. Грубо, но работает."),
-        ("urk", "Кто оставил и зачем — спроси Сора. Мне хватает того, что я знаю, где плюс.")]),
+        ("urk", "От предков. Когда уходили, всё с собой не увезли."),
+        ("urk", "Люди это откопали и переделали по-своему. Грубо, но работает."),
+        ("urk", "Нам это на руку: где плюс, я знаю и без их букв.")]),
 ]
 
 
@@ -105,9 +107,13 @@ def loaded(path, side, battery):
     top = image.getbbox()[1]
     pack = battery if side >= 0 else battery.transpose(Image.FLIP_LEFT_RIGHT)
     middle = out.width // 2
-    x = middle - pack.width + 2 if side > 0 else middle - 2 if side < 0 else middle - pack.width // 2
-    out.alpha_composite(pack, (max(0, x), top + (16 if side else 11)))
+    x = middle - pack.width + 1 if side > 0 else middle - 1 if side < 0 else middle - pack.width // 2
+    out.alpha_composite(pack, (max(0, x), top + 14))     # на спине, над поясом: по земле не волочится
     out.alpha_composite(image, (12, 0))
+    if not side:                                         # анфас видны лямки
+        draw = ImageDraw.Draw(out)
+        for dx in (-5, 5):
+            draw.line([(middle + dx, top + 19), (middle + dx, top + 23)], fill=(58, 44, 36, 255))
     return arcade.Texture(out)
 
 
@@ -125,18 +131,25 @@ class Mission:
     def __init__(self, game):
         self.game = game
         battery = Image.open(f"{station.ART}battery.png").convert("RGBA")
-        path = "resources/persons/disguise/urk_"
-        walk = {side: [f"{path}walk_{way}{n}.png" for n in range(18)] for side, way in ((1, "right"), (-1, "left"))}
-        self.plain = walk_textures("urk", True)
-        self.carry = {side: [loaded(p, side, battery) for p in frames] for side, frames in walk.items()}
-        self.stand = arcade.load_texture(f"{path}idle.png")
-        self.stand_loaded = loaded(f"{path}idle.png", 0, battery)
-        self.kneel = [arcade.load_texture(f"{path}{name}.png") for name in ("idle", "fidget_left", "q_left")]
-        self.lean = leaning(f"{path}q_left.png")
+        self.looks = {hood: self.wardrobe("resources/persons/disguise/urk_" + ("hood_" if hood else ""), battery)
+                      for hood in (False, True)}
+        raise_ = [f"resources/persons/disguise/urk_hood{n}.png" for n in range(3)]
+        self.raising = [loaded(p, 0, battery) for p in raise_]
         self.battery = arcade.Sprite(f"{station.ART}battery.png", scale=WORLD_SCALE)
         self.empty, self.full = self.battery.texture, arcade.load_texture(f"{station.ART}battery_full.png")
         self.active = False
         self.reset()
+
+    @staticmethod
+    def wardrobe(path, battery):
+        """Кадры Урка: без капюшона или в нём."""
+        walk = {side: [f"{path}walk_{way}{n}.png" for n in range(18)] for side, way in ((1, "right"), (-1, "left"))}
+        return {"plain": {side: [arcade.load_texture(p) for p in frames] for side, frames in walk.items()},
+                "carry": {side: [loaded(p, side, battery) for p in frames] for side, frames in walk.items()},
+                "stand": arcade.load_texture(f"{path}idle.png"),
+                "loaded": loaded(f"{path}idle.png", 0, battery),
+                "kneel": [arcade.load_texture(f"{path}{name}.png") for name in ("idle", "fidget_left", "q_left")],
+                "lean": leaning(f"{path}q_left.png")}
 
     def reset(self):
         self.at, self.path, self.moving, self.way, self.travel = URK_PLACE, [], False, 1, 0.0
@@ -144,6 +157,8 @@ class Mission:
         self.time, self.widen, self.noise, self.progress = 0.0, None, 0.0, 0.0
         self.suspicion, self.woke = 0.0, 0.0
         self.menu = None
+        self.hood, self.dressing = False, 0.0
+        self.reveal = None                       # сколько секунд идёт обзор станции
         self.note, self.note_left = "", 0.0
 
     @property
@@ -175,17 +190,18 @@ class Mission:
         self.active, self.packed = True, True
         stage, urk = self.stage, self.game.crew.walkers["urk"]
         urk.sent, urk.route = False, []
+        self.hood = True
         if stage == "sneak":
             leg = min(self.phases.get("urk_leg", 0), len(ROUTE) - 1)
             self.at, self.path = ROUTE[leg], ROUTE[leg + 1:]
             if not leg:                              # только что взял аккумулятор
-                self.lift, self.packed = [0.0, True], False
+                self.lift, self.packed, self.hood = [0.0, True], False, False
                 self.at = urk.feet()
                 self.path = ROUTE[1:]
         elif stage in ("lookout", "enter"):
             self.at = LOOKOUT
         elif stage == "charge":
-            self.at, self.packed, self.time = SPOT, False, LIFT_TIME
+            self.at, self.packed, self.time = LEAN, False, LIFT_TIME + CABLE_TIME
         elif stage == "return":
             self.at, self.path = SPOT, self.way_back()
 
@@ -199,7 +215,7 @@ class Mission:
 
     def way_back(self):
         way = WAYS[self.phases.get("entry", "hole")]
-        return [way[1], way[0], LOOKOUT, *ROUTE[::-1][1:-1], URK_PLACE]
+        return [SPOT, way[1], way[0], LOOKOUT, *ROUTE[::-1][1:-1], URK_PLACE]
 
     # ---------- ход ----------
     def update(self, delta_time, hero, e_held):
@@ -216,10 +232,20 @@ class Mission:
         if not self.active:
             self.begin()
         self.moving = False
-        if self.lift:
-            self.lift[0] += delta_time
-            if self.lift[0] >= LIFT_TIME:
-                self.packed, self.lift = self.lift[1], None
+        talking = bool(self.game.dialogue.who)
+        if self.reveal is not None:                  # обзор станции: все замерли
+            self.reveal += delta_time
+            if self.reveal >= REVEAL_TIME:
+                self.end_reveal()
+        elif self.lift:                              # за аккумулятор берётся, когда договорили
+            if not talking:
+                self.lift[0] += delta_time
+                if self.lift[0] >= LIFT_TIME:
+                    self.packed, self.lift = self.lift[1], None
+        elif not self.hood:                          # и только потом накидывает капюшон
+            if not talking:
+                self.dressing += delta_time
+                self.hood = self.dressing >= HOOD_TIME
         elif stage in ("sneak", "return"):
             self.follow(delta_time, hero, stage)
         elif stage == "lookout":
@@ -269,11 +295,23 @@ class Mission:
             self.talk(REWARD_LINES)
 
     def watch(self):
+        """Дрон над сторожкой — но только под маскировкой, иначе сторож его увидит."""
         pet = self.game.pet
-        if pet and pet.post and pet.away is None and math.dist((pet.x, pet.y), station.BOOTH) < 600:
+        if not pet or pet.away is not None or self.woke:
+            return
+        near = math.dist((pet.x, pet.y), station.BOOTH)
+        if not pet.cloaked and near < pet.spotted:
+            self.woke = 4.0
+            pet.follow()
+            self.say("Сторож заметил дрон! Включите маскировку (C)")
+        elif pet.cloaked and pet.post and not pet.high and near < 600:
             self.phases["guard_seen"] = True
             self.move("enter")
-            self.talk(ENTER_LINES)
+            self.reveal = 0.0
+
+    def end_reveal(self):
+        self.reveal = None
+        self.talk(ENTER_LINES)
 
     def near_wicket(self, hero):
         return not self.phases.get("entry") and math.dist(hero, station.WICKET) < 160
@@ -319,6 +357,9 @@ class Mission:
         self.time += delta_time
         if before < LIFT_TIME:                       # снимает аккумулятор
             self.packed = False
+        elif self.time >= LIFT_TIME + CABLE_TIME and self.at != LEAN:   # подключил — идёт прислониться
+            self.path = self.path or [LEAN]
+            self.walk(delta_time, 90)
         if self.time >= LIFT_TIME + CABLE_TIME + CHARGE_TIME and not self.game.dialogue.who and self.menu is None:
             self.lift, self.path = [0.0, True], self.way_back()
             self.move("return")
@@ -346,15 +387,18 @@ class Mission:
     # ---------- вид ----------
     def pose(self):
         sprite = self.game.urk
+        look = self.looks[self.hood]
         if self.moving:
-            frames = (self.carry if self.packed else self.plain)[self.way]
+            frames = look["carry" if self.packed else "plain"][self.way]
             texture = frames[int(self.travel / CYCLE * len(frames)) % len(frames)]
         elif self.widen is not None:
-            texture = self.kneel[int(self.widen * 5) % 3]
+            texture = look["kneel"][int(self.widen * 5) % 3]
         elif self.stage == "charge" and self.time > LIFT_TIME:
-            texture = self.lean if self.time > LIFT_TIME + CABLE_TIME else self.kneel[int(self.time * 5) % 3]
+            texture = look["lean"] if self.at == LEAN else look["kneel"][int(self.time * 5) % 3]
+        elif not self.hood and self.dressing:
+            texture = self.raising[min(2, int(self.dressing / HOOD_TIME * 3))]
         else:
-            texture = self.stand_loaded if self.packed else self.stand
+            texture = look["loaded" if self.packed else "stand"]
         sprite.texture = texture
         sprite.position = self.at[0], self.at[1] + sprite.height / 2
         self.place_battery()
@@ -362,7 +406,7 @@ class Mission:
     def place_battery(self):
         """Отдельный аккумулятор виден, пока его поднимают, снимают или он стоит на зарядке."""
         high = self.battery.height / 2
-        back = self.at[0], self.at[1] + 60
+        back = self.at[0], self.at[1] + 40
         ground = BATTERY_AT if self.stage in ("charge", "return") else (self.at[0] - 90, self.at[1] - 10)
         k = None
         if self.lift:
@@ -403,6 +447,9 @@ class Mission:
     # ---------- разговоры и подсказки ----------
     def interact(self, hero):
         """E во время вылазки. True — нажатие было для неё."""
+        if self.reveal is not None:
+            self.end_reveal()
+            return True
         if self.stage == "enter":
             if self.near_hole(hero):
                 self.widen, self.path = 0.0, [HOLE_OUT]
@@ -443,8 +490,9 @@ class Mission:
     def goal(self):
         return {"fragment": "Подойти к Урку", "bike": "Компьютер: разведка", "found": "Рассказать Урку",
                 "sneak": "За Урком, тенями", "lookout": "Дрон над сторожкой",
-                "enter": "Калитка или дыра в сетке", "charge": f"Зарядка: {self.charged:.0%}",
-                "return": "Домой, за Урком", "cloak": "Сор что-то нашёл"}.get(self.stage)
+                "enter": "Проберитесь на станцию", "charge": f"Зарядка: {self.charged:.0%}",
+                "return": "Домой, за Урком", "cloak": "Сор что-то нашёл",
+                "charged": "Мотоцикл готовят" if self.phases.get("route") else "Компьютер: маршрут"}.get(self.stage)
 
     def draw_hud(self, w, h, hero):
         def meter(y, title, value, color):
@@ -460,6 +508,14 @@ class Mission:
             if 0 < x < w and 0 < y < h:
                 pixel_text(text, x, y, color).draw()
 
+        if self.reveal is not None:                  # кино: только полосы и плавное затемнение
+            for y in (0, h - h // 10):
+                arcade.draw_lbwh_rectangle_filled(0, y, w, h // 10, (4, 6, 14, 255))
+            dark = max(0.0, 1 - self.reveal / 0.5, 1 - (REVEAL_TIME - self.reveal) / 0.5)
+            if dark:
+                arcade.draw_lbwh_rectangle_filled(0, 0, w, h, (4, 6, 14, int(255 * min(1.0, dark))))
+            pixel_text("Дрон: вид на станцию   ·   E — дальше", w // 2, h // 20, TEXT).draw()
+            return
         if (goal := self.goal()) and self.stage not in ("march", "dressed"):
             pixel_panel(66, h - 13, 124, 15, PANEL, EDGE)
             pixel_text(goal, 66, h - 13, TEXT).draw()

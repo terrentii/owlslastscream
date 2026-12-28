@@ -168,7 +168,11 @@ class Crew:
         self.box = prop("drone_box", *BOX)
         self.closed, self.opened = self.box.texture, arcade.load_texture(f"{CAMPS}drone_box_open.png")
         self.drone = prop("drone0", *BOX)
-        self.drone_frames = [arcade.load_texture(f"{CAMPS}drone{n}.png") for n in range(2)]
+        views = {"front": "", "right": "_right", "back": "_back"}
+        self.drone_frames = {way: [arcade.load_texture(f"{CAMPS}drone{end}{n}.png") for n in range(2)]
+                             for way, end in views.items()}
+        self.drone_frames["left"] = [t.flip_left_right() for t in self.drone_frames["right"]]
+        self.facing, self.want, self.turning, self.was = "front", "front", 0.0, BOX
         self.pad = prop("drone_pad", *PAD)
         self.unpacked = 0.0      # сколько секунд Несс уже достаёт дрон
         self.altitude, self.flying, self.time = 0.0, False, 0.0
@@ -179,7 +183,9 @@ class Crew:
         self.held = set()               # кем сейчас управляет вылазка
         self.touchdown = Touchdown()
         self.pet = None                 # дрон-питомец (`src/pet.py`), когда модуль уже на костюме
-        self.cloak_frames = [cloaked(f"{CAMPS}drone{n % 2}.png", n) for n in range(4)]
+        self.cloak_frames = {way: [cloaked(f"{CAMPS}drone{end}{n % 2}.png", n) for n in range(4)]
+                             for way, end in views.items()}
+        self.cloak_frames["left"] = [t.flip_left_right() for t in self.cloak_frames["right"]]
 
     def wear(self):
         """Переоделись: ходьба и стойка — в людском."""
@@ -260,14 +266,30 @@ class Crew:
             walker.homed, walker.spot, walker.sent = True, home, True
             walker.route = [] if math.dist(walker.feet(), home) < 40 else [*ROUTES.get(walker.name, []), home]
 
+    def _face(self, delta_time, x, ground, altitude):
+        """Дрон смотрит, куда летит; сел — на нас. Разворот влево-вправо идёт через анфас."""
+        dx, dy = x - self.was[0], ground - self.was[1]
+        self.was = x, ground
+        if not altitude:
+            self.want = "front"
+        elif math.hypot(dx, dy) > 30 * delta_time:
+            self.want = ("right" if dx > 0 else "left") if abs(dx) * 1.2 > abs(dy) else \
+                "back" if dy > 0 else "front"
+        self.turning -= delta_time
+        if self.want != self.facing and self.turning <= 0:
+            self.facing = "front" if {self.want, self.facing} == {"left", "right"} else self.want
+            self.turning = 0.1
+        return self.facing
+
     def _drone(self, delta_time):
         k = self.unpacked / UNPACK_TIME
         self.box.texture = self.opened if self.unpacked else self.closed
         if self.pet:
             pet = self.pet
             self.altitude, self.drone.ground = pet.z, pet.y
-            self.drone.texture = self.cloak_frames[int(self.time * 8) % 4] if pet.cloaked \
-                else self.drone_frames[int(self.time * (10 if pet.z else 2)) % 2]
+            way = self._face(delta_time, pet.x, pet.y, pet.z)
+            self.drone.texture = self.cloak_frames[way][int(self.time * 8) % 4] if pet.cloaked \
+                else self.drone_frames[way][int(self.time * (10 if pet.z else 2)) % 2]
             bob = math.sin(self.time * 2.4) * 2 * WORLD_SCALE if pet.z else 0
             self.touchdown.update(delta_time, pet.x, pet.y, pet.z)
             self.drone.position = pet.x, pet.y + pet.z + bob + self.touchdown.sit + self.drone.height / 2
@@ -287,7 +309,8 @@ class Crew:
             x, ground = self.guard[0] + 105, self.guard[1] + 24  # висит рядом, без болтанки
         bob = math.sin(self.time * 2.4) * 2 * WORLD_SCALE if self.altitude else 0
         self.drone.ground = ground
-        self.drone.texture = self.drone_frames[int(self.time * (10 if self.altitude else 2)) % 2]
+        way = self._face(delta_time, x, ground, self.altitude)
+        self.drone.texture = self.drone_frames[way][int(self.time * (10 if self.altitude else 2)) % 2]
         self.touchdown.update(delta_time, x, ground, self.altitude)
         self.drone.position = x, ground + self.altitude + hop + bob + self.touchdown.sit + self.drone.height / 2
 

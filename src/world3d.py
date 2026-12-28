@@ -14,7 +14,7 @@ from arcade.gl import BufferDescription, geometry
 from PIL import Image, ImageDraw
 from pyglet.math import Mat4, Vec3
 
-from src import voxels
+from src import station, voxels
 from src.city import ART
 from src.crew import PAD
 from src.flight import solids
@@ -378,8 +378,15 @@ class World3D:
                 wide, high = sprite.texture.width, sprite.texture.height
                 solid_model(out, atlas, voxels.mesh(mound(wide, high), WORLD_SCALE), sprite.center_x, sprite.bottom, mark=2)
                 block(sprite.center_x, sprite.bottom, wide * WORLD_SCALE, high * 0.45 * WORLD_SCALE, 0.4)
-            else:
+            elif name not in station.FLAT:
                 place(name, path, sprite)
+        for name, (x0, y0), (x1, y1) in town.station.walls():
+            picture = Image.open(f"{station.ART}{name}.png").convert("RGBA")
+            if picture.width == 48:                      # у звена по краям картинки пусто
+                picture = picture.crop((3, 0, 45, picture.height))
+            high = picture.height * WORLD_SCALE
+            quad(out, [(x0, y0, 0), (x1, y1, 0), (x1, y1, high), (x0, y0, high)], atlas.add(f"wall_{name}", picture))
+            solid.append(((x0 + x1) / 2, (y0 + y1) / 2, max(8, abs(x1 - x0) / 2), max(8, abs(y1 - y0) / 2), high))
         yield 0.65
         solid_model(out, atlas, ship_faces(), 0, 0)
         hull, step = voxels.ship()

@@ -3,7 +3,11 @@
 Людские вещи — «от руки» (`hand`, `lump`), аккумулятор — в манере лагерей пришельцев.
 Запуск из корня проекта: .venv/bin/python -m scripts.make_station_art
 """
+import math
 import os
+import random
+
+from PIL import Image
 
 from scripts.make_camp_art import HULL, INK, TEAL, TEAL_DIM, Pen
 from scripts.make_city_art import FRAME, GLOW, SNOW, SNOW_SHADE, hand, lump, window
@@ -48,15 +52,6 @@ def fence():
         post(pen, x, 10, 63)
     save(pen, "fence", 0.8)
 
-    pen = Pen(22, 74)           # боковая сторона: сетка вполоборота, уходит вверх
-    for y in range(10, 66, 6):
-        pen.line([(5, y + 8), (17, y)], STEEL_DARK)
-        pen.line([(5, y), (17, y + 8)], STEEL_DARK)
-    pen.line([(5, 17), (17, 9)], STEEL, 2)
-    pen.line([(5, 68), (17, 60)], STEEL, 2)
-    post(pen, 3, 12, 71)
-    save(pen, "fence_side", 0.6)
-
     for name, gap in (("hole", 7), ("hole_open", 13)):   # лаз: нижний край отогнут зверьками
         pen = Pen(48, 66)
         mesh(pen, 6, 42, 14, 60)
@@ -75,44 +70,92 @@ def fence():
 DOOR, DOOR_DARK = (104, 130, 112), (72, 94, 84)
 
 
-def door(pen, x, base, w, h, slant, solid=True):
-    """Створка в боковой стороне забора, видна вполоборота: рама, прутья и ручка."""
-    corners = [(x, base), (x + w, base - slant), (x + w, base - slant - h), (x, base - h)]
+# Стороны с севера на юг видны вполоборота: низ идёт по земле вверх, верх сдвинут вправо на LEAN.
+# Куски стыкуются без зазоров, поэтому длина по земле совпадает с шагом в `src/station.py`.
+X, LEAN, HIGH = 4, 12, 50
+
+
+def strip(pen, base, deep, y, color, width=1):
+    """Линия вдоль стороны на доле высоты y (0 — у земли, 1 — поверху)."""
+    x, low = X + LEAN * y, base - HIGH * y
+    pen.line([(x, low), (x, low - deep)], color, width, 0.3)
+
+
+def upright(pen, base, color, width=1):
+    pen.line([(X, base), (X + LEAN, base - HIGH)], color, width, 0.2)
+
+
+def side_post(pen, base):
+    upright(pen, base, INK, 3)
+    upright(pen, base, STEEL, 1)
+    pen.line([(X + LEAN - 2, base - HIGH - 1), (X + LEAN + 2, base - HIGH - 1)], SNOW, 2, 0.1)
+
+
+def side_fence():
+    pen, base, deep = Pen(22, 92), 90, 34                     # 34 точки — 100 единиц мира
+    for k in range(-3, 5):                                    # клетка: косые в обе стороны
+        for turn in (1, -1):
+            a, b = base - k * 11, base - k * 11 - turn * 22
+            points = [(X + LEAN * t / 30, a + (b - a) * t / 30 - HIGH * t / 30) for t in range(31)]
+            for x, y in points:
+                t = (x - X) / LEAN
+                if base - deep - HIGH * t <= y <= base - HIGH * t:
+                    pen.draw.point((x, y), fill=(*STEEL_DARK, 255))
+    for y in (0.08, 0.5, 0.94):
+        strip(pen, base, deep, y, STEEL)
+    strip(pen, base, deep, 1.0, SNOW, 2)
+    side_post(pen, base)
+    pen.img.save(f"{OUT}fence_side.png")
+
+
+def leaf(pen, base, deep, solid):
+    """Створка ворот или калитки вдоль стороны."""
+    corners = [(X, base), (X, base - deep), (X + LEAN, base - deep - HIGH), (X + LEAN, base - HIGH)]
     if solid:
-        pen.shape(corners, DOOR, 0.5)
-    else:                                                    # ворота решётчатые: сквозь них видно
-        pen.line([*corners, corners[0]], DOOR, 2)
-        for k in (1, 3, 5, 7):
-            px, low = x + w * k / 8, base - slant * k / 8
-            pen.line([(px, low - 2), (px, low - h + 2)], DOOR_DARK)
-    for k in range(1, 4):
-        px = x + w * k / 4
-        pen.line([(px, base - slant * k / 4 - 3), (px, base - slant * k / 4 - h + 3)], DOOR_DARK, 2)
-    pen.line([(x + 1, base - h // 2), (x + w - 1, base - slant - h // 2)], DOOR_DARK, 2)
-    pen.shape([(x + w - 7, base - h // 2 - slant + 2), (x + w - 3, base - h // 2 - slant),
-               (x + w - 3, base - h // 2 - slant + 5), (x + w - 7, base - h // 2 - slant + 7)], (232, 214, 61), 0.2)
+        pen.shape(corners, DOOR, 0.3)
+    for low in range(base - 5, base - deep, -7):              # прутья
+        upright(pen, low, DOOR_DARK if solid else DOOR, 2)
+    for y in (0.05, 0.5, 0.95):
+        strip(pen, base, deep, y, DOOR_DARK, 2)
+    pen.line([*corners, corners[0]], INK, 1, 0.3)
+
+
+def handle(pen, y):
+    pen.shape([(X + 3, y), (X + 7, y - 2), (X + 7, y + 3), (X + 3, y + 5)], (232, 214, 61), 0.1)
 
 
 def gates():
-    pen = Pen(34, 82)
-    door(pen, 6, 76, 22, 52, 14)
-    post(pen, 2, 14, 79)
-    post(pen, 27, 1, 64)
-    save(pen, "wicket", 0.5)
+    for name in ("wicket", "wicket_open"):                    # один размер: картинки меняются на месте
+        pen, base, deep = Pen(38, 92), 90, 34
+        if name == "wicket":
+            leaf(pen, base, deep, True)
+            handle(pen, base - deep + 6 - HIGH // 2)
+        else:                                                 # створка откинута внутрь, в проёме пусто
+            pen.shape([(X + 2, base), (X + 20, base - 4), (X + 20 + LEAN, base - 4 - HIGH), (X + 2 + LEAN, base - HIGH)],
+                      DOOR, 0.3)
+            for k in (7, 11, 15):
+                pen.line([(X + k, base - k // 5 - 3), (X + k + LEAN - 1, base - k // 5 - HIGH + 3)], DOOR_DARK, 2)
+        side_post(pen, base - deep)
+        side_post(pen, base)
+        pen.img.save(f"{OUT}{name}.png")
 
-    pen = Pen(34, 82)           # открытая: створка ушла внутрь, в проёме пусто
-    door(pen, 28, 62, 5, 50, 1)
-    post(pen, 2, 14, 79)
-    post(pen, 27, 1, 64)
-    save(pen, "wicket_open", 0.5)
+    pen, base, deep = Pen(22, 178), 176, 120                  # ворота: две створки, заперты
+    leaf(pen, base, 60, False)
+    leaf(pen, base - 60, 60, False)
+    handle(pen, base - deep // 2 - HIGH // 2)
+    for y in (base - deep, base):
+        side_post(pen, y)
+    pen.img.save(f"{OUT}gate.png")
 
-    pen = Pen(40, 134)          # ворота: две тяжёлые створки, заперты
-    door(pen, 6, 128, 26, 46, 16, solid=False)
-    door(pen, 6, 72, 26, 46, 16, solid=False)
-    pen.line([(20, 64), (26, 61)], (232, 214, 61), 3)
-    post(pen, 2, 66, 131)
-    post(pen, 31, 1, 56)
-    save(pen, "gate", 0.6)
+    for name, wide in (("wicket_front", 34), ("gate_front", 120)):   # те же створки для вида с дрона
+        pen = Pen(wide, 54)
+        for x in range(2, wide - 2, (wide - 4) // (2 if wide > 60 else 1)):
+            w = min(wide - 4, (wide - 4) // (2 if wide > 60 else 1))
+            pen.shape([(x, 52), (x + w, 52), (x + w, 4), (x, 4)], DOOR if wide < 60 else DOOR_DARK, 0.3)
+            for k in range(x + 5, x + w - 2, 7):
+                pen.line([(k, 7), (k, 49)], DOOR_DARK if wide < 60 else DOOR, 2)
+        pen.shape([(wide // 2 - 3, 26), (wide // 2 + 3, 26), (wide // 2 + 3, 32), (wide // 2 - 3, 32)], (232, 214, 61), 0.1)
+        pen.img.save(f"{OUT}{name}.png")
 
 
 def booth(name, awake):
@@ -224,19 +267,54 @@ def pole():
 def battery():
     """Аккумулятор спидстера: инопланетный, в тёмном корпусе, три окошка заряда."""
     for name, lit in (("battery", 0), ("battery_full", 3)):
-        pen = Pen(26, 32)
-        pen.box(3, 30, 16, 24, 6, HULL)
+        pen = Pen(17, 21)
+        pen.box(2, 19, 10, 15, 4, HULL)
         for n in range(3):
-            y = 24 - n * 6
-            pen.shape([(6, y), (16, y), (16, y - 4), (6, y - 4)], TEAL if n < lit else TEAL_DIM, 0.2)
-        pen.line([(6, 4), (9, 1), (15, 1), (18, 3)], HULL[2], 2)
-        pen.line([(4, 9), (2, 14), (2, 22), (4, 27)], (58, 44, 36), 2)      # лямка
+            y = 16 - n * 4
+            pen.shape([(4, y), (10, y), (10, y - 2), (4, y - 2)], TEAL if n < lit else TEAL_DIM, 0.2)
+        pen.line([(5, 2), (7, 0), (10, 0), (12, 2)], HULL[2], 1)
         pen.img.save(f"{OUT}{name}.png")
+
+
+def road():
+    """Подъезд к воротам: дорога из посёлка в две колеи плавно сворачивает и упирается в подстанцию."""
+    wide, rise = 117, 137                       # точек холста: от конца дороги до ворот (`src/station.py`)
+    high = rise + 66
+    start = high - 32
+    path = []
+    for n in range(801):                        # кривая Безье: выезжает и въезжает горизонтально
+        t = n / 800
+        x = 3 * (1 - t) ** 2 * t * wide * 0.6 + 3 * (1 - t) * t ** 2 * wide * 0.4 + t ** 3 * wide
+        path.append((x, start - rise * t * t * (3 - 2 * t)))
+    length = [0.0]
+    for a, b in zip(path, path[1:]):
+        length.append(length[-1] + math.dist(a, b))
+    image = Image.new("RGBA", (wide, high))
+    px, rng = image.load(), random.Random(8)
+    for x in range(wide):
+        for y in range(high):
+            n = min(range(801), key=lambda k: (path[k][0] - x) ** 2 + (path[k][1] - y) ** 2)
+            off = math.dist(path[n], (x, y))
+            if off > 29 or (x == 0 and abs(y - start) > 29):
+                continue
+            px[x, y] = (178, 188, 214, 255)
+            edge = abs(off - 13)
+            if edge <= 6:
+                tread = (int(length[n]) + 2 * int(edge)) % 9 < 2
+                px[x, y] = (146, 154, 184, 255) if edge > 4 else (98, 102, 130, 255) if tread else (116, 122, 150, 255)
+    for _ in range(500):                        # пороша
+        x, y = rng.randrange(wide - 2), rng.randrange(high)
+        for dx in range(rng.choice((1, 1, 2, 3))):
+            if x + dx < wide and px[x + dx, y][3]:
+                px[x + dx, y] = (*SNOW, 255)
+    image.save(f"{OUT}road.png")
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
     fence()
+    side_fence()
+    road()
     gates()
     booth("booth", False)
     booth("booth_awake", True)

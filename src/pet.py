@@ -30,10 +30,17 @@ class Pet:
         return {"battery": round(self.battery, 1), "post": self.post and list(self.post)}
 
     # ---------- команды ----------
+    def lift(self):
+        """Прерывает возврат и зарядку: взлетает с того места, где застали (если есть на чём)."""
+        if self.away is not None and self.battery > CRITICAL:
+            self.away = None
+
     def follow(self):
+        self.lift()
         self.post = None
 
     def send(self, point):
+        self.lift()
         self.post, self.attached = point, False
 
     def toggle_cloak(self):

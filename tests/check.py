@@ -490,3 +490,16 @@ for (ax, ay), (bx, by) in zip(ROUTE, ROUTE[1:]):
         assert all(math.dist(point, lamp) > 372 for lamp in LAMPS), point
 print("OK station")
 
+# X, клик и R/F поднимают дрона с зарядки, если есть на чём лететь
+pet = Pet((0.0, 0.0))
+pet.recharge()
+fly(pet, 15)
+assert pet.charging
+pet.follow()
+assert pet.away is None
+pet.recharge()
+pet.battery = 1.0
+pet.follow()
+assert pet.away is not None
+print("OK drone lift")
+

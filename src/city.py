@@ -235,6 +235,7 @@ class Town:
         self.blocks += [(b.center_x, b.bottom, b.width / 2 - 20, 26) for b in banks]
         self.blocks += [(x, y, half, depth) for _, x, y, half, depth in PROPS if half]
         self.station = Station()
+        self.ground.append(self.station.road)
         self.props += self.station.sprites
         self.scenery += self.station.sprites
         self.scenery_art += [(name, f"{STATION_ART}{name}.png") for _, name in self.station.art]

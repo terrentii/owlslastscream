@@ -30,6 +30,14 @@ MODS = [
     ("drone", "Увеличенная батарея", "Перебранная банка: заряда хватает в полтора раза дольше.", "battery"),
     ("suit", "Модуль управления дроном", "Дрон ходит за вами и летит в точку по карте (M).", None),
 ]
+# расчёт пути к обломку: круг от Сора и варианты (точки мира, чем плох или хорош); последний — верный
+FRAGMENT, FRAGMENT_RADIUS = (15400, 3300), 500
+PATHS = [(((9300, 340), (10200, 2100)), "Через посёлок: увидят"),
+         (((10300, 3300),), "Напрямик по чаще: не пройти"),
+         (((13000, 100), (14900, 100), (15500, 1500)), "Вдоль опор: темно и чисто")]
+PATH_TIME = 2.2                     # секунд на вариант
+URK_NOTE = "Осколок надо забрать, пока не замело. Я готовлю мотоцикл, а ты посчитай маршрут по данным Сора."
+URK_DONE = "Маршрут принял. Мотоцикл почти готов."
 RECON_CELL = 40                     # мира в точке карты разведки
 NEAR_STATION = 900                  # насколько близко надо ткнуть, чтобы дрон нашёл подстанцию
 CPS = 17  # букв в секунду: Несс пишет прямо сейчас
@@ -85,6 +93,7 @@ class Hub:
         self.recon = None            # картинка карты разведки
         self.probe = None            # [секунды, цель в мире] — дрон в разведке
         self.verdict, self.misses, self.tab = "", [], "drone"
+        self.plot = None             # сколько секунд считается маршрут
 
     def show(self):
         self.open = True
@@ -102,6 +111,7 @@ class Hub:
             if self.quest.stage == "bike":
                 items.append(Item("Разведка", lambda: self.page("recon")))
             if self.quest.stage == "charged":
+                items.append(Item("Маршрут", lambda: self.page("route")))
                 items.append(Item("Модификации", lambda: self.page("mods")))
             if self.quest.stage in ("raided", "module", "cloak", *STAGES):
                 items.append(Item("Словарик", lambda: self.page("words")))
@@ -112,6 +122,10 @@ class Hub:
             self.recon = self.recon or city_terrain(cell=RECON_CELL)
             self.verdict = ""
             items = [Item("Назад", lambda: self.page("main"))]
+        elif name == "route":
+            self.recon = city_terrain(True, RECON_CELL)
+            self.verdict = ""
+            items = [Item("Рассчитать", self.count), Item("Назад", lambda: self.page("main"))]
         elif name == "mods":
             self.verdict = ""
             items = [Item("Дрон", lambda: self.show_tab("drone")), Item("Костюм", lambda: self.show_tab("suit")),
@@ -132,6 +146,51 @@ class Hub:
     def research(self):
         """Заготовка: изучать новое пока не из чего."""
         self.verdict = "Пока не из чего: нужны находки"
+
+    # ---------- маршрут ----------
+    def count(self):
+        if self.plot is None and not self.game.story_phases.get("route"):
+            self.plot = 0.0
+
+    def draw_route(self, w, h):
+        left, bottom, scale = self.map_box()
+        wide, tall = self.recon.width * scale, self.recon.height * scale
+        pixel_panel(round(left + wide / 2), round(bottom + tall / 2), round(wide) + 6, round(tall) + 6, PANEL, EDGE,
+                    cut=4)
+        arcade.draw_texture_rect(self.recon, arcade.LBWH(left, bottom, wide, tall), pixelated=True)
+
+        def dot(x, y, color, size=1):
+            if left <= x < left + wide and bottom <= y < bottom + tall:
+                arcade.draw_lbwh_rectangle_filled(round(x), round(y), size, size, color)
+
+        x, y = self.on_map(FRAGMENT)                  # где, по расчёту Сора, лежит обломок
+        radius = FRAGMENT_RADIUS / RECON_CELL * scale
+        for a in range(48):
+            dot(x + radius * math.cos(a / 48 * math.tau), y + radius * math.sin(a / 48 * math.tau), ALERT)
+        dot(x - 1, y - 1, ALERT, 3)
+        done = self.game.story_phases.get("route")
+        text = "Маршрут готов" if done else "Круг — расчёт Сора. Нажмите «Рассчитать»"
+        for n, (bends, verdict) in enumerate(PATHS):
+            best = n == len(PATHS) - 1
+            share = float(best) if done else -1 if self.plot is None else self.plot / PATH_TIME - n
+            if share <= 0 or (share >= 1 and best and not done):
+                continue
+            if share >= 1.5 and not best:             # отброшенные гаснут
+                continue
+            if not done and share <= 1.5:
+                text = verdict
+            points = [self.on_map(p) for p in (self.start, *bends, FRAGMENT)]
+            legs = list(zip(points, points[1:]))
+            left_to_draw = sum(math.dist(a, b) for a, b in legs) * min(1.0, share / 0.7)
+            color = INK if best else ALERT if share > 0.7 else TEXT
+            for a, b in legs:
+                length = math.dist(a, b)
+                for step in range(0, int(min(length, left_to_draw)), 3):
+                    dot(a[0] + (b[0] - a[0]) * step / length, a[1] + (b[1] - a[1]) * step / length, color, 2)
+                left_to_draw -= length
+                if left_to_draw <= 0:
+                    break
+        pixel_text(text, round(left + wide / 2), bottom - 10, ACCENT).draw()
 
     # ---------- разведка ----------
     def map_box(self):
@@ -163,7 +222,13 @@ class Hub:
         return 2.0 + math.dist(self.start, target) / 2600
 
     def update(self, delta_time):
-        """Разведка идёт, даже если компьютер закрыли."""
+        """Разведка и расчёт идут, даже если компьютер закрыли."""
+        if self.plot is not None:
+            self.plot += delta_time
+            if self.plot >= PATH_TIME * len(PATHS):
+                self.plot = None
+                self.game.story_phases["route"] = True
+                self.game.save_game()
         if not self.probe:
             return
         self.probe[0] += delta_time
@@ -316,8 +381,8 @@ class Hub:
             pixel_text("настройки" if self.name == "settings" else "меню", 56, h - 30, EDGE).draw()
             self.menu.draw()
 
-            if self.name in ("recon", "mods"):
-                (self.draw_recon if self.name == "recon" else self.draw_mods)(w, h)
+            if self.name in ("recon", "mods", "route"):
+                {"recon": self.draw_recon, "mods": self.draw_mods, "route": self.draw_route}[self.name](w, h)
                 pixel_text("W/S — выбор · Enter — нажать · E — закрыть", w // 2, 8, EDGE).draw()
                 return
             pixel_panel(middle, h // 2 - 8, size + 8, size + 8, PANEL, EDGE, cut=4)
@@ -334,6 +399,8 @@ class Hub:
             notes = NOTES
             if self.quest.since >= 0 and (self.quest.busy or self.quest.mapped):
                 notes = [("Несс", NESS_NOTE[:int(self.quest.since * CPS) if self.quest.since < 60 else None]), *NOTES]
+            if self.quest.stage == "charged":
+                notes = [("Урк", URK_DONE if self.game.story_phases.get("route") else URK_NOTE)]
             for author, note in notes:
                 pixel_text(author, left + 6, y, EDGE, anchor_x="left").draw()
                 body = pixel_text(note, left + 6, y - 6, TEXT, anchor_x="left", multiline=True, width=side - 12)

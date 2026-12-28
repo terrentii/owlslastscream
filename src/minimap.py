@@ -54,7 +54,11 @@ def city_terrain(found=False, cell=CITY_SCALE):
             x, y = x0 + (col + 0.5) * cell, y1 - (row + 0.5) * cell
             depth = max(open_depth(x, y), clear_depth(x, y))
             if depth > 0:
-                color = (150, 160, 196, 255) if abs(y - OY - ROAD_Y) < 90 and x < ROAD_END else (74, 96, 132, 255)
+                t = (x - station.ROAD_FROM[0]) / (station.X0 - station.ROAD_FROM[0])    # подъезд к станции
+                turn = found and 0 <= t <= 1 and \
+                    abs(y - station.ROAD_FROM[1] - (750 - station.ROAD_FROM[1]) * t * t * (3 - 2 * t)) < 130
+                road = turn or abs(y - OY - ROAD_Y) < 90 and x < ROAD_END
+                color = (150, 160, 196, 255) if road else (74, 96, 132, 255)
             else:
                 color = (34, 62, 66, 255) if rng.random() < 0.18 else (17, 34, 44, 255)
             image.putpixel((col, row), color)

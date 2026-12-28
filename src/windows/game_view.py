@@ -3,7 +3,7 @@ from src.animals import Wildlife
 from src.city import CITY_EDGE, SPAN, Town, open_depth
 from src.drone import takeoff
 from src.flight import NEEDED
-from src.dialogue import LINES, READY, TALK_RANGE, WARN, Dialogue
+from src.dialogue import DEBRIEFS, DEBRIEF_AT, LINES, READY, TALK_RANGE, WARN, Dialogue
 from src.camps import MISSION, TECH, URK_PLACE, Camps
 from src.crew import LANDING, PAD, TO_WARN, Crew
 from src.forest import Forest, clear_depth
@@ -15,7 +15,8 @@ from src.light import Light
 from src.minimap import Minimap
 from src.mission import BIKE_LINES, GO_LINES, SOR_LINES, STAGES, Mission
 from src.pet import BATTERY, CLOAK_COOLDOWN, CLOAK_TIME, Pet
-from src.pixel import WORLD_SCALE
+from src.pixel import ROWS, WORLD_SCALE
+from src import station
 from src.quest import SIGNAL_PLACE, MapQuest
 from src.raid import DISGUISED, DOOR, MARCH, SCAN_AT, SCAN_LINES, SCAN_TIME, Party, Scan
 from src.windows.shop_view import ShopView
@@ -36,6 +37,7 @@ LAUNCH_TIME = 1.4
 DRONE = ("drone", "scouted")  # стадии, когда пульт работает
 PET = ("module", "cloak", *STAGES)  # стадии, когда дрон — питомец
 CLOAKING = ("cloak", *STAGES)       # и когда у него есть маскировка
+CINEMA_ROWS = ROWS * 2    # обзор станции: вдвое больше мира тем же пикселем
 MODULE_LINES = [("hero", "Модуль управления снят с **пульта** и закреплён на костюме. Теперь дрон слушается меня."),
                 ("hero", "Держать **M** — карта, клик — лететь туда. **X** — ко мне, **R/F** — выше и ниже, "
                          "**B** — на зарядку.")]
@@ -215,6 +217,20 @@ class GameView(WorldView):
         canvas._layer_blend()
         self.crew.touchdown.draw()  # снег из-под садящегося дрона — в воздухе, поверх всего
 
+    def focus(self):
+        """Куда смотрит камера: на героя, а во время обзора — на станцию."""
+        return (station.CENTER[0], station.CENTER[1] + 80) if self.mission.reveal is not None else self.alien.position
+
+    def zoom_out(self, on):
+        canvas = self.window.pixels
+        rows = CINEMA_ROWS if on else ROWS
+        if canvas.rows != rows:
+            canvas.rows = rows
+            self.fit_camera()
+
+    def on_hide_view(self):
+        self.zoom_out(False)
+
     def movers(self):
         """Кто сейчас идёт или летит рядом: им нельзя дрожать относительно героя."""
         found = [s for name, s in self.crew.sprites.items()
@@ -300,6 +316,15 @@ class GameView(WorldView):
             self.hub.show()
             self.left_pressed = self.right_pressed = self.up_pressed = self.down_pressed = False
 
+    def debrief(self, who):
+        """Разговор о прошедшей вылазке: один раз с каждым."""
+        mission = DEBRIEF_AT.get(self.quest.stage)
+        told = self.story_phases.setdefault("told", [])
+        if not mission or f"{mission}:{who}" in told:
+            return []
+        told.append(f"{mission}:{who}")
+        return DEBRIEFS[mission][who]
+
     def crew_lines(self, who):
         """Что скажут Сор и Урк: по стадии квеста."""
         if self.quest.stage == "gather":
@@ -307,22 +332,27 @@ class GameView(WorldView):
                 self.quest.warn(who)
                 return WARN[who]
             return [(who, "Иду-иду.")]
-        for stage, name, after, lines in (("cloak", "sor", "fragment", SOR_LINES),
+        after = self.debrief(who)          # сперва о вылазке, следом — дело по сюжету
+        for stage, name, then, lines in (("cloak", "sor", "fragment", SOR_LINES),
                                           ("fragment", "urk", "bike", BIKE_LINES),
                                           ("found", "urk", "sneak", GO_LINES)):
             if self.quest.stage == stage and who == name:
-                self.quest.move_on(after)
-                return lines
+                self.quest.move_on(then)
+                return after + lines
         if self.quest.stage == "bike" and who == "urk":
             return [("urk", "**Компьютер**, вкладка «Разведка». Ищи, где у них ток.")]
         if who == "urk" and self.quest.stage == "module":
             self.quest.move_on("cloak")
-            return CLOAK_LINES
+            return after + CLOAK_LINES
+        if after:
+            return after
         return READY[who] if self.quest.stage in DRONE else LINES[who]
 
     def ness_lines(self):
         report = [("hero", "Несс! Там **живые**. Они строят, жгут свет... и смеются.")] \
             if self.quest.stage == "seen" else []
+        if after := self.debrief("ness"):
+            return report + after
         return report + [("ness", line) for line in self.quest.talk()]
 
     def after_talk(self, who):
@@ -456,8 +486,10 @@ class GameView(WorldView):
             self.mapping = True
         elif key == k.X:
             pet.follow()
-        elif key in (k.R, k.F) and pet.away is None:
-            pet.high = key == k.R
+        elif key in (k.R, k.F):
+            pet.lift()
+            if pet.away is None:
+                pet.high = key == k.R
         elif key == k.B:
             pet.recharge()
         elif key == k.C and self.quest.stage in CLOAKING:
@@ -533,6 +565,9 @@ class GameView(WorldView):
             y = (child.top - self.alien.center_y) / WORLD_SCALE + h / 2 + 4 + int(self.town.time * 6) % 4
             if 0 < x < w and 0 < y < h:
                 pixel_text("ха-ха!", x, y, TEXT).draw()
+        if self.mission.reveal is not None:
+            self.mission.draw_hud(w, h, self.alien.position)
+            return
         self.draw_bark(w, h)
         if self.scan and self.scan.step == "fly":
             k = self.scan.time / SCAN_TIME
@@ -610,6 +645,8 @@ class GameView(WorldView):
         if self.hub.open:
             self.hub.draw()
             return
+        if self.mission.reveal is not None:
+            return
         if self.helping:  # список клавиш на холсте: окошки поверх холста его бы закрыли
             return
         if self.scanned and not (self.scan and self.scan.step == "map"):
@@ -668,6 +705,10 @@ class GameView(WorldView):
         self.hub.update(delta_time)
         self.crew.held = {"urk"} if self.mission.holds else set()
         self.mission.update(delta_time, self.feet, self.e_held)
+        cinema = self.mission.reveal is not None
+        self.zoom_out(cinema)
+        if cinema:
+            self.mapping = self.helping = False
         self.minimap.mark(bool(self.story_phases.get("station")),
                           ("alert" if self.mission.woke else "sleep") if self.story_phases.get("guard_seen")
                           and self.mission.holds else None)
@@ -675,7 +716,7 @@ class GameView(WorldView):
         self.update_pet(delta_time)
         if self.update_raid(delta_time):
             return
-        if self.hub.open or self.quest.busy or self.scan or (self.town.visit.scripted and self.dialogue.who):  # герой стоит
+        if self.hub.open or self.quest.busy or self.scan or cinema or (self.town.visit.scripted and self.dialogue.who):  # герой стоит
             self.alien.change_x = self.alien.change_y = 0
 
         # Обновление позиций
@@ -765,7 +806,8 @@ class GameView(WorldView):
             self.mission.key(key)
         elif key == arcade.key.ESCAPE:
             self.paused = not self.paused
-
+        elif self.mission.reveal is not None and key != arcade.key.E:
+            return
 
         elif key == arcade.key.P:
             self.delete_save()

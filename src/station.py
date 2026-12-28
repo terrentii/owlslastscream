@@ -9,6 +9,7 @@ from src.pixel import WORLD_SCALE
 
 ART = "resources/station/"
 CENTER = 14050, 680
+ROAD_FROM = 13130, 340                       # где кончается дорога из посёлка
 X0, X1, Y0, Y1 = 13480, 14620, 330, 1030
 PITCH = 114                                  # шаг звеньев забора
 HOLE = X0 + PITCH * 6 + 57, Y0               # лаз в южной стороне
@@ -17,6 +18,9 @@ BOOTH = 13660, 870
 BIG, SMALL, PORTAL = (14000, 640), (14420, 520), (14560, 700)
 POLES = tuple((14700 + 540 * n, 700) for n in range(6))
 WARM = (1.0, 0.8, 0.5)
+SIDE = ("fence_side", "gate", "wicket")      # стороны с севера на юг
+FLAT = ("fence", "hole", *SIDE)              # в виде с дрона это стенки по `walls()`, а не объёмные модели
+STEP = 100                                   # шаг звеньев на боковых сторонах
 
 
 def prop(name, x, y):
@@ -36,13 +40,12 @@ class Station:
                 self.hole = add("hole", x, Y0)
             else:
                 add("fence", x, Y0)
-        for y in range(Y0 + 120, Y1, 120):
+        for y in range(Y0, Y1, STEP):
             add("fence_side", X1, y)
-            if not 440 <= y <= 920:          # там калитка и ворота
-                add("fence_side", X0, y)
-        self.wicket = add("wicket", X0, 462)
-        add("gate", X0, 600)
-        add("fence_side", X0, 440)
+        for y in (Y0, Y0 + 40, 930):         # между ними калитка и ворота
+            add("fence_side", X0, y)
+        self.wicket = add("wicket", X0, 470)
+        add("gate", X0, 570)
         self.booth = add("booth", *BOOTH)
         self.big, self.small = add("transformer_big", *BIG), add("transformer_small", *SMALL)
         add("wire_portal", *PORTAL)
@@ -50,6 +53,7 @@ class Station:
             add("wire_pole", x + 258, y)     # опора нарисована у левого края пролёта
         self.textures = {name: arcade.load_texture(f"{ART}{name}.png")
                          for name in ("booth", "booth_awake", "wicket", "wicket_open", "hole", "hole_open")}
+        self.road = prop("road", ROAD_FROM[0] + 175, ROAD_FROM[1] - 96)    # подъезд к воротам, лежит на снегу
         self.wicket_open = self.hole_open = self.awake = False
         self.window = Light(BOOTH[0] - 60, BOOTH[1] - 20, radius=330, color=WARM)
         self.lights = [self.window, Light(14200, 900, 260, 520, WARM)]
@@ -58,6 +62,8 @@ class Station:
 
     def _add(self, name, x, y):
         sprite = prop(name, x, y)
+        if name in SIDE:                     # на линии забора — середина полосы, а не картинки
+            sprite.center_x += (sprite.texture.width / 2 - 10) * WORLD_SCALE
         self.art.append((sprite, name))
         return sprite
 
@@ -66,6 +72,19 @@ class Station:
         self.wicket.texture = self.textures["wicket_open" if wicket else "wicket"]
         self.hole.texture = self.textures["hole_open" if hole else "hole"]
         self.booth.texture = self.textures["booth_awake" if awake else "booth"]
+
+    def walls(self):
+        """(картинка, начало, конец): забор стенками по своим линиям."""
+        for n in range(10):
+            x = X0 + PITCH * n
+            yield "fence", (x, Y1), (x + PITCH, Y1)
+            yield "hole" if n == 6 else "fence", (x, Y0), (x + PITCH, Y0)
+        for y in range(Y0, Y1, STEP):
+            yield "fence", (X1, y), (X1, y + STEP)
+        for a, b in ((Y0, 470), (930, Y1)):
+            yield "fence", (X0, a), (X0, b)
+        yield "wicket_front", (X0, 470), (X0, 570)
+        yield "gate_front", (X0, 570), (X0, 930)
 
     def blocks(self):
         """(x, y, полуширина, глубина): где ноги не пройдут."""

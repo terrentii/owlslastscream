@@ -19,6 +19,8 @@ WEAR = {
     "sor": ((88, 90, 104), (60, 62, 76), (54, 56, 68), (38, 40, 50)),       # тёмная одежда, как у автора
     "ness": ((68, 108, 160), (46, 78, 122), (68, 108, 160), (46, 78, 122)), # детский комбинезон
 }
+ARMOR = (28, 30, 40), (82, 90, 122)        # пластины Урка: под курткой их не видно
+ARMOR_LINE = (4, 4, 18)                    # и их контур (кроме края самой фигуры)
 RED, RED_DARK = (40, 4, 4), (26, 2, 2)     # куртка героя, цвета с рисунка автора
 KNIT, KNIT_STRIPE = (138, 52, 56), (206, 182, 128)
 KNIT_LIGHT, KNIT_DARK = (168, 74, 72), (96, 34, 44)
@@ -47,6 +49,9 @@ def dress(image, name, neck):
                 light = (r, g, b) in (SUIT[0], SUIT[5])
                 color = (top_color if light else top_fold) if y < belt else (leg_color if light else leg_fold)
                 px[x, y] = (*color, 255)
+            elif a and ((r, g, b) in ARMOR or (r, g, b) == ARMOR_LINE and all(
+                    image.getpixel(p)[3] for p in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)))):
+                px[x, y] = (*(top_color if y < belt else leg_color), 255)
     if name == "ness":  # серая молния, как на рисунке
         middle = (left + right) // 2
         for y in range(top + neck + 1, bottom - 5):
@@ -151,7 +156,7 @@ def raising(stand, art, wide, tall):
     layer = art[0]
     left, top, right, bottom = layer.getbbox()
     cloth = layer.crop((left, top, right, bottom))
-    cloth.putdata([p if p[1] <= p[0] + 20 else (0, 0, 0, 0) for p in cloth.getdata()])  # без пикселей лица
+    cloth.putdata([p if p[1] <= max(p[0], p[2]) + 20 else (0, 0, 0, 0) for p in cloth.getdata()])  # без пикселей лица
     width, height = round((right - left) * wide), round((bottom - top) * tall)
     out = Image.new("RGBA", stand.size)
     out.paste(cloth.resize((width, height), Image.NEAREST), ((left + right - width) // 2, bottom - height))
@@ -211,11 +216,40 @@ def hero():
     put(stand, front).save(f"{OUT}hero_hood3.png")
 
 
+def urk_hood():
+    """Капюшон Урка: тот же, что нарисовал автор герою, перекрашенный под его куртку."""
+    color, fold = WEAR["urk"][:2]
+    paint = {RED: color, RED_DARK: fold, (255, 254, 188): (150, 174, 196), (255, 242, 188): (116, 142, 170)}
+
+    def recolor(art):
+        layer = art[0].copy()
+        layer.putdata([(*paint.get(p[:3], p[:3]), p[3]) if p[3] and p[1] <= p[0] + 40 or p[:3] in paint
+                       else (0, 0, 0, 0) for p in layer.getdata()])
+        return layer, art[1]
+
+    front = recolor(drawn("hood_front", jacket(load("steady_alien_spacesuit_right-export.png"))))
+    side = recolor(drawn("hood_right", jacket(load("alien_in_spacesuit/light/run1.png"))))
+
+    def frame(name):
+        return Image.open(f"{OUT}urk_{name}.png").convert("RGBA")
+
+    stand = frame("idle")
+    for name in ("idle", "fidget_left"):
+        put(frame(name), front).save(f"{OUT}urk_hood_{name}.png")
+    put(frame("q_left"), side, True).save(f"{OUT}urk_hood_q_left.png")
+    for n in range(18):
+        for way in ("right", "left"):
+            put(frame(f"walk_{way}{n}"), side, way == "left").save(f"{OUT}urk_hood_walk_{way}{n}.png")
+    for step, (wide, tall) in enumerate(RAISE):
+        raising(stand, front, wide, tall).save(f"{OUT}urk_hood{step}.png")
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     hero()
     for name in WEAR:
         crew(name)
+    urk_hood()
 
 
 if __name__ == "__main__":

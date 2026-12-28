@@ -46,6 +46,9 @@ class WorldView(arcade.View):
 
     moving, on_top = (), ()  # что рисовать вместе с героем: [(спрайт, линия земли)] и поверх всего
 
+    def focus(self):
+        return self.alien.position
+
     def draw_world(self):
         raise NotImplementedError
 
@@ -60,7 +63,7 @@ class WorldView(arcade.View):
     def on_draw(self):
         canvas = self.window.pixels
         with canvas.frame():
-            x, y = self.alien.center_x, self.alien.center_y
+            x, y = self.focus()
             half_w, half_h = canvas.full[0] / 2, canvas.full[1] / 2
             # левый нижний угол кадра в пикселях холста: целая часть камерой, дробная сдвигом
             left, bottom = x / WORLD_SCALE - canvas.width / 2, y / WORLD_SCALE - canvas.height / 2
